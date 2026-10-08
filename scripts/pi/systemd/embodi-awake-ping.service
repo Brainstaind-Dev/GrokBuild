@@ -1,0 +1,36 @@
+# embodi-awake-ping.service - optional one-shot boot ping (diagnostics lane)
+#
+# SHIPPED, NOT INSTALLED, and OFF BY DEFAULT twice over:
+#   1. this unit is not enabled by anything in the repo, and
+#   2. the script does nothing (no outbound call) unless
+#      EMBODI_AWAKE_PING=on and EMBODI_AWAKE_PING_URL (a sink Bob names)
+#      are set in /etc/embodi/awake.env.
+#
+# Separate later oneshot. It never stops, restarts or edits the body unit
+# (ordering only: After=, no Requires=/BindsTo=/PartOf=/Conflicts=). A failed
+# ping is just a `boot_ping ping=fail` line; the script always exits 0.
+# Payload is health fields only (no head/git, token, env, map, feel,
+# Stimulus, ACK or Saddle text).
+
+[Unit]
+Description=Embodi awake-and-awaiting boot ping (off by default)
+Documentation=file:/home/roguequark/GrokBuild/scripts/pi/systemd/README.md
+After=embodi-awake.service
+
+[Service]
+Type=oneshot
+Restart=no
+TimeoutStartSec=60
+Environment=EMBODI_AWAKE_TRAIL=/var/lib/embodi/awake/boot_trail.jsonl
+Environment=EMBODI_AWAKE_PING=off
+EnvironmentFile=-/etc/embodi/awake.env
+ExecStart=/usr/bin/python3 /home/roguequark/GrokBuild/scripts/pi/embodi_awake.py ping
+StateDirectory=embodi/awake
+StateDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

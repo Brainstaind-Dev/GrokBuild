@@ -51,6 +51,7 @@ Stdio / WebSocket messages use JSON-lines. Common types:
 | `test_afferent_d0.py` | AfferentBus D0: topology park/reserve, no Stimulus |
 | `test_afterglow.py` | Two-path feel-cache: fast value + slow afterglow |
 | `test_afferent_pr1.py` | PR1 wrap: fixture software-green, no twin Sensor |
+| `test_awake_and_awaiting.py` | Awake-and-awaiting boot unit (`scripts/pi/embodi_awake.py` + `scripts/pi/systemd/`): 14 brief §6 fixtures, fakes only |
 
 ## MCP server (agent tooling)
 

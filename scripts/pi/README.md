@@ -15,6 +15,7 @@ Pi:       git pull --ff-only → scripts/pi/…
 | 2 | `02_standup_embodi.sh` | venv, `pip install -e`, PYTHONPATH, tests, kernel smoke |
 
 Shared helpers: `common.sh`  
+Awake-and-awaiting boot unit (shipped, **not** installed or enabled by any script here): `embodi_awake.py` + `systemd/` — see [`systemd/README.md`](systemd/README.md).  
 Generated after standup: `env.pi.sh` (source in new shells)
 
 ## First-time on the Pi
