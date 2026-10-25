@@ -1,86 +1,89 @@
-﻿"""VirtualAuditoryBank — Phase 1 Stimulus / One-Body auditory pattern field.
+"""VirtualAuditoryBank — Phase 1 Stimulus / One-Body auditory pattern field.
 
-Lattice IA (Crosstalk papers/2026-09-19-lattice-music-feel-path.md):
-  - Parallel continuous band bank addressed as activation pattern (not lyrics).
-  - Provenance always virtual in Phase 1. Never rides AfferentBus.
-  - auditory_band is Stimulus data.kind only (not AfferentBus organ_class).
-  - No hardware_pad seating. No Saddle/HI session.
+Real hearing (Crosstalk papers/2026-10-24-lattice-vab-real-hearing-design.md):
+  - tick_bank(bank, frame) takes one mono float PCM frame (16 kHz, 50 ms hop).
+  - 8 log-spaced bands, 80 Hz-8 kHz, log-compressed against ONE fixed reference
+    (full-scale = 0 dB); never normalized per clip.
+  - Broadband envelope follower, ~10 ms attack / ~150 ms release.
+  - Hold is computed: present / present-and-quiet / linger (within
+    3*tau_linger of offset, per Q6) / empty.
+  - Contour descriptor, no route label: 3-6 Hz syllabic modulation and in-band
+    10-40 Hz roughness. Routing is downstream.
+  - Provenance always virtual; non-virtual raises. Never rides AfferentBus.
+  - auditory_band is Stimulus data.kind only (never an organ_class). No hardware_pad.
 """
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
+
+import numpy as np
 
 from ..types import Modality, Stimulus
 
-# v0 virtual cochlea width (Lattice Phase 1 default).
 N_BANDS: int = 8
+SAMPLE_RATE: int = 16000
+HOP: int = 800  # 50 ms
+F_LO: float = 80.0
+F_HI: float = 8000.0
 
 KIND_AUDITORY_BAND: str = "auditory_band"
 KIND_AUDITORY_BANK: str = "auditory_bank"
-
 PROVENANCE_VIRTUAL: str = "virtual"
 SOURCE_PATH_VIRTUAL: str = "virtual"
 
-# Hold vocabulary (felt honesty; silence must not invent linger theater).
 HOLD_EMPTY: str = "empty"
 HOLD_LINGER: str = "linger"
 HOLD_PRESENT_AND_QUIET: str = "present-and-quiet"
 HOLD_PRESENT: str = "present"
+HOLD_VALUES = frozenset({HOLD_EMPTY, HOLD_LINGER, HOLD_PRESENT_AND_QUIET, HOLD_PRESENT})
 
-HOLD_VALUES = frozenset(
-    {HOLD_EMPTY, HOLD_LINGER, HOLD_PRESENT_AND_QUIET, HOLD_PRESENT}
-)
+# Fixed reference: 0 dBFS -> 1.0, DB_RANGE below -> 0.0.
+DB_RANGE: float = 80.0
+FLOOR_DB: float = -70.0  # frame level below this = no sound (offset)
+THETA_ON: float = 0.5  # envelope value for "present" (= -40 dBFS)
+TAU_LINGER_DEFAULT: float = 0.5
+ATTACK_S: float = 0.010
+RELEASE_S: float = 0.150
+SALIENCE_RANGE_DB: float = 30.0
+NOISE_FLOOR_RISE_S: float = 1.0
+ROUGH_WIN: int = 6400  # 400 ms of samples for in-band beating
+ENV_RATE: int = 200  # envelope history sample rate (Hz)
+SYLL_WIN_S: float = 1.0
+
+_FORBIDDEN = ("feel_line", "gloss", "lyrics", "transcript", "route", "label")
 
 
 class VirtualAuditoryBankNotImplemented(NotImplementedError):
-    """Raised until Phase 1 bank behavior exists."""
+    """Kept for import compatibility; no longer raised."""
 
 
 def _clamp01(x: float) -> float:
-    if x != x:  # NaN
+    x = float(x)
+    if x != x:
         return 0.0
-    return max(0.0, min(1.0, float(x)))
+    return max(0.0, min(1.0, x))
 
 
-def _pattern(
-    *,
-    bands: Sequence[float],
-    envelope: float,
-    hold: str,
-    provenance: str = PROVENANCE_VIRTUAL,
-    source_path: str = SOURCE_PATH_VIRTUAL,
-    extra: Optional[Mapping[str, Any]] = None,
-) -> Dict[str, Any]:
-    out: Dict[str, Any] = {
-        "modality": "audio",
-        "kind": KIND_AUDITORY_BANK,
-        "bands": [_clamp01(v) for v in bands],
-        "envelope": _clamp01(envelope),
-        "hold": hold,
-        "provenance": provenance,
-        "source_path": source_path,
-    }
-    if extra:
-        for k, v in extra.items():
-            if k in out:
-                continue
-            # Never inject feel/gloss/lyrics into the pattern surface.
-            if k in {"feel_line", "gloss", "lyrics", "transcript"} and not v:
-                continue
-            if k in {"feel_line", "gloss", "lyrics"}:
-                continue
-            out[k] = v
-    return out
+def _db(power: float) -> float:
+    return 10.0 * math.log10(max(power, 1e-20))
 
 
-def _equalize_bands(bands: Sequence[float], target_mean: float) -> List[float]:
-    vals = [_clamp01(v) for v in bands]
-    cur = sum(vals) / len(vals) if vals else 0.0
-    if cur <= 1e-12:
-        return [target_mean] * len(vals)
-    scale = target_mean / cur
-    return [_clamp01(v * scale) for v in vals]
+def _db_to_unit(db: float) -> float:
+    return _clamp01((db + DB_RANGE) / DB_RANGE)
+
+
+def band_edges(n_bands: int = N_BANDS) -> np.ndarray:
+    return F_LO * (F_HI / F_LO) ** (np.arange(n_bands + 1) / n_bands)
+
+
+def _check_virtual(provenance: Any, source_path: Any) -> None:
+    if provenance != PROVENANCE_VIRTUAL:
+        raise ValueError(f"VirtualAuditoryBank is virtual-only; got provenance={provenance!r}")
+    if not isinstance(source_path, str) or not (
+        source_path == SOURCE_PATH_VIRTUAL or source_path.startswith(SOURCE_PATH_VIRTUAL + ":")
+    ):
+        raise ValueError(f"source_path must be 'virtual' or 'virtual:<name>', got {source_path!r}")
 
 
 def build_bank(
@@ -88,161 +91,162 @@ def build_bank(
     n_bands: int = N_BANDS,
     provenance: str = PROVENANCE_VIRTUAL,
     source_path: str = SOURCE_PATH_VIRTUAL,
+    tau_linger: float = TAU_LINGER_DEFAULT,
 ) -> Dict[str, Any]:
-    """Create an empty virtual auditory bank activation-pattern container."""
+    """Create an empty virtual bank; the dict is itself a valid (silent) pattern."""
     if n_bands < 1:
         raise ValueError(f"n_bands must be >= 1, got {n_bands}")
-    if provenance != PROVENANCE_VIRTUAL:
-        # Phase 1 is virtual-only.
-        provenance = PROVENANCE_VIRTUAL
-    pattern = _pattern(
-        bands=[0.0] * n_bands,
-        envelope=0.0,
-        hold=HOLD_EMPTY,
-        provenance=provenance,
-        source_path=source_path or SOURCE_PATH_VIRTUAL,
-    )
-    # Mutable workshop state carried on the bank dict.
-    pattern["_n_bands"] = int(n_bands)
-    pattern["_tick"] = 0
-    return pattern
+    if not tau_linger > 0:
+        raise ValueError(f"tau_linger must be > 0, got {tau_linger}")
+    _check_virtual(provenance, source_path)
+    return {
+        "modality": "audio",
+        "kind": KIND_AUDITORY_BANK,
+        "bands": [0.0] * n_bands,
+        "salience": [0.0] * n_bands,
+        "envelope": 0.0,
+        "hold": HOLD_EMPTY,
+        "contour": {"syllabic_mod_3_6hz": 0.0, "roughness_10_40hz": 0.0},
+        "provenance": provenance,
+        "source_path": source_path,
+        "_state": {
+            "n": int(n_bands),
+            "tau_linger": float(tau_linger),
+            "follower": 0.0,
+            "noise_floor_db": np.full(n_bands, -DB_RANGE),
+            "since_offset_s": math.inf,
+            "samples": np.zeros(ROUGH_WIN),
+            "env_hist": np.zeros(int(SYLL_WIN_S * ENV_RATE)),
+            "tick": 0,
+        },
+    }
+
+
+def _follow(frame: np.ndarray, y: float) -> Tuple[float, np.ndarray, float]:
+    """|x| follower, 10 ms attack / 150 ms release. Returns (state, 200 Hz subsamples, peak)."""
+    a_att = 1.0 - math.exp(-1.0 / (ATTACK_S * SAMPLE_RATE))
+    a_rel = 1.0 - math.exp(-1.0 / (RELEASE_S * SAMPLE_RATE))
+    step = SAMPLE_RATE // ENV_RATE
+    sub = np.empty(len(frame) // step)
+    peak = y
+    for i, v in enumerate(np.abs(frame).tolist()):
+        y += (a_att if v > y else a_rel) * (v - y)
+        if y > peak:
+            peak = y
+        if (i + 1) % step == 0:
+            sub[(i + 1) // step - 1] = y
+    return y, sub, peak
+
+
+def _mod_depth(env: np.ndarray, rate: float, lo: float, hi: float) -> float:
+    dc = float(env.mean())
+    if dc <= 1e-9:
+        return 0.0
+    win = np.hanning(len(env))
+    m = np.abs(np.fft.rfft((env - dc) * win)) / (win.sum() / 2.0)
+    f = np.fft.rfftfreq(len(env), 1.0 / rate)
+    sel = (f >= lo) & (f <= hi)
+    return float(np.sqrt(np.sum(m[sel] ** 2))) / dc
+
+
+def _roughness(samples: np.ndarray, edges: np.ndarray, band_power: np.ndarray) -> float:
+    """Energy-weighted in-band envelope modulation depth in 10-40 Hz (beating)."""
+    n = len(samples)
+    spec = np.fft.rfft(samples)
+    freqs = np.fft.rfftfreq(n, 1.0 / SAMPLE_RATE)
+    total_w, acc = 0.0, 0.0
+    for b in range(len(edges) - 1):
+        idx = np.nonzero((freqs >= edges[b]) & (freqs < edges[b + 1]))[0]
+        if not len(idx):
+            continue
+        an = np.zeros(n, dtype=complex)  # analytic signal of this band
+        an[idx] = 2.0 * spec[idx]
+        env = np.abs(np.fft.ifft(an))
+        w = float(band_power[b])
+        acc += w * _mod_depth(env, SAMPLE_RATE, 10.0, 40.0)
+        total_w += w
+    return _clamp01(acc / total_w) if total_w > 1e-20 else 0.0
 
 
 def tick_bank(
-    bank: Mapping[str, Any],
+    bank: Dict[str, Any],
+    frame: Any,
     *,
-    fixture: Optional[Mapping[str, Any]] = None,
+    provenance: str = PROVENANCE_VIRTUAL,
 ) -> Dict[str, Any]:
-    """Advance one tick; return updated activation-pattern dict."""
-    fx = dict(fixture or {})
-    case = str(fx.get("case") or "present_quiet_pad")
-    n = int(bank.get("_n_bands") or N_BANDS)
-    t = int(fx.get("t", bank.get("_tick", 0)))
-    provenance = PROVENANCE_VIRTUAL
-    source_path = str(bank.get("source_path") or SOURCE_PATH_VIRTUAL)
+    """Hear one 50 ms mono PCM frame; update bank in place; return the pattern."""
+    _check_virtual(provenance, bank.get("source_path"))
+    _check_virtual(bank.get("provenance"), bank.get("source_path"))
+    st = bank.get("_state")
+    if not isinstance(st, dict):
+        raise ValueError("bank was not built by build_bank")
+    x = np.asarray(frame, dtype=np.float64)
+    if x.ndim != 1 or len(x) != HOP:
+        raise ValueError(f"frame must be mono with {HOP} samples (16 kHz, 50 ms), got {x.shape}")
+    if not np.all(np.isfinite(x)):
+        raise ValueError("frame contains non-finite samples")
+    n = st["n"]
+    dt = HOP / SAMPLE_RATE
+    edges = band_edges(n)
 
-    bands: List[float]
-    envelope: float
-    hold: str
-    extra: Dict[str, Any] = {}
-
-    if case == "present_quiet_pad":
-        raw = fx.get("bands")
-        if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)) and len(raw) == n:
-            bands = [_clamp01(v) for v in raw]
-        else:
-            bands = [0.1] * n
-        envelope = _clamp01(sum(bands) / n)
-        hold = HOLD_PRESENT_AND_QUIET
-
-    elif case == "pulse":
-        # Temporal pulse: envelope and energy spike every few ticks.
-        phase = t % 4
-        on = 1.0 if phase == 0 else (0.55 if phase == 1 else 0.05)
-        envelope = on
-        # Mild low-band bias; shape secondary to envelope variance.
-        bands = [_clamp01(on * (0.85 if i < 3 else 0.35)) for i in range(n)]
-        hold = HOLD_PRESENT if on > 0.2 else HOLD_PRESENT_AND_QUIET
-
-    elif case == "drone":
-        # Steady envelope / energy — low temporal variance.
-        envelope = 0.45
-        bands = [0.45] * n
-        hold = HOLD_PRESENT
-
-    elif case == "consonant":
-        # Sparse harmonic-ish co-activation (even bands).
-        bands = [0.0] * n
-        for i in (0, 2, 4, 6):
-            if i < n:
-                bands[i] = 0.7
-        if fx.get("equalize_energy"):
-            bands = _equalize_bands(bands, 0.35)
-        envelope = _clamp01(sum(bands) / n)
-        hold = HOLD_PRESENT
-
-    elif case == "clash":
-        # Dense adjacent co-activation (clustered low bands).
-        bands = [0.0] * n
-        for i in (0, 1, 2, 3):
-            if i < n:
-                bands[i] = 0.7
-        if fx.get("equalize_energy"):
-            bands = _equalize_bands(bands, 0.35)
-        envelope = _clamp01(sum(bands) / n)
-        hold = HOLD_PRESENT
-
-    elif case == "music_present":
-        # Contoured music-like presence before a silence cut.
-        bands = [0.55, 0.4, 0.65, 0.3, 0.5, 0.25, 0.45, 0.2][:n]
-        while len(bands) < n:
-            bands.append(0.3)
-        envelope = 0.55
-        hold = HOLD_PRESENT
-
-    elif case == "cut_to_silence":
-        # Honest silence — no linger theater after a cut.
-        bands = [0.0] * n
-        envelope = 0.0
-        hold = HOLD_EMPTY
-
-    elif case == "speech":
-        # Formant-ish mid emphasis; route away from music-feel (not ASR).
-        bands = [0.15, 0.55, 0.6, 0.35, 0.2, 0.1, 0.08, 0.05][:n]
-        while len(bands) < n:
-            bands.append(0.1)
-        envelope = 0.4
-        hold = HOLD_PRESENT
-        extra["route"] = "language"
-
-    elif case == "music":
-        # Broader harmonic stack than speech.
-        bands = [0.5, 0.35, 0.55, 0.4, 0.6, 0.3, 0.45, 0.25][:n]
-        while len(bands) < n:
-            bands.append(0.3)
-        envelope = 0.5
-        hold = HOLD_PRESENT
-
-    elif case == "music_contour":
-        # Contour usable with gloss omitted entirely.
-        # Slight time-free shape (bank tick used if present).
-        wobble = 0.08 * math.sin(0.7 * float(bank.get("_tick", 0)))
-        base = [0.5, 0.3, 0.6, 0.25, 0.55, 0.2, 0.4, 0.15][:n]
-        while len(base) < n:
-            base.append(0.25)
-        bands = [_clamp01(v + wobble) for v in base]
-        envelope = _clamp01(sum(bands) / n)
-        hold = HOLD_PRESENT
-
-    else:
-        raise ValueError(f"unknown VirtualAuditoryBank fixture case: {case!r}")
-
-    # Never accept transcript/lyrics/feel_line into the returned pattern.
-    pattern = _pattern(
-        bands=bands,
-        envelope=envelope,
-        hold=hold,
-        provenance=provenance,
-        source_path=source_path,
-        extra=extra,
+    # Bands: Hann-windowed power per band vs fixed full-scale reference (sine 1.0 -> ~-3 dB).
+    win = np.hanning(HOP)
+    spec = np.abs(np.fft.rfft(x * win)) ** 2 / (np.sum(win**2) * HOP / 2.0)
+    freqs = np.fft.rfftfreq(HOP, 1.0 / SAMPLE_RATE)
+    band_power = np.array(
+        [spec[(freqs >= edges[b]) & (freqs < edges[b + 1])].sum() for b in range(n)]
     )
-    pattern["_n_bands"] = n
-    pattern["_tick"] = int(bank.get("_tick", 0)) + 1
-    # Mutate bank-like mapping if it is a dict (workshop state).
-    if isinstance(bank, dict):
-        bank.clear()
-        bank.update(pattern)
+    band_db = np.array([_db(p) for p in band_power])
+    bands = [_db_to_unit(d) for d in band_db]
+
+    # Salience over a per-band noise floor (fast down, slow up).
+    nf = st["noise_floor_db"]
+    alpha = 1.0 - math.exp(-dt / NOISE_FLOOR_RISE_S)
+    nf = np.maximum(np.where(band_db < nf, band_db, nf + alpha * (band_db - nf)), -DB_RANGE)
+    st["noise_floor_db"] = nf
+    salience = [_clamp01((band_db[b] - nf[b]) / SALIENCE_RANGE_DB) for b in range(n)]
+
+    # Envelope follower (frame peak of the follower, in fixed-reference dB).
+    y, sub, peak = _follow(x, st["follower"])
+    st["follower"] = y
+    envelope = _db_to_unit(20.0 * math.log10(max(peak, 1e-10)))
+    st["env_hist"] = np.concatenate([st["env_hist"][len(sub):], sub])
+    st["samples"] = np.concatenate([st["samples"][HOP:], x])
+
+    # Hold: offset = last frame whose own level was above the floor.
+    if _db(float(np.mean(x * x))) >= FLOOR_DB:
+        st["since_offset_s"] = 0.0
+        hold = HOLD_PRESENT if envelope >= THETA_ON else HOLD_PRESENT_AND_QUIET
+    else:
+        st["since_offset_s"] += dt
+        in_window = st["since_offset_s"] < 3.0 * st["tau_linger"] - 1e-9
+        hold = HOLD_LINGER if in_window else HOLD_EMPTY
+
+    contour = {
+        "syllabic_mod_3_6hz": _clamp01(_mod_depth(st["env_hist"], ENV_RATE, 3.0, 6.0)),
+        "roughness_10_40hz": _roughness(st["samples"], edges, band_power),
+    }
+    st["tick"] += 1
+    pattern: Dict[str, Any] = {
+        "modality": "audio",
+        "kind": KIND_AUDITORY_BANK,
+        "bands": bands,
+        "salience": salience,
+        "envelope": envelope,
+        "hold": hold,
+        "contour": contour,
+        "provenance": PROVENANCE_VIRTUAL,
+        "source_path": bank["source_path"],
+    }
+    bank.update(pattern)
     return pattern
 
 
 def band_stimuli_from_pattern(pattern: Mapping[str, Any]) -> List[Stimulus]:
-    """Expand activation pattern into N Modality.AUDIO Stimuli (data.kind=auditory_band)."""
+    """Expand a pattern into N Modality.AUDIO Stimuli (data.kind=auditory_band)."""
     assert_activation_pattern_contract(pattern, n=len(pattern.get("bands") or []) or N_BANDS)
     bands = list(pattern["bands"])
-    provenance = str(pattern.get("provenance") or PROVENANCE_VIRTUAL)
-    source_path = str(pattern.get("source_path") or SOURCE_PATH_VIRTUAL)
-    envelope = float(pattern.get("envelope") or 0.0)
-    hold = str(pattern.get("hold") or HOLD_EMPTY)
+    sal = list(pattern.get("salience") or [0.0] * len(bands))
     out: List[Stimulus] = []
     for i, value in enumerate(bands):
         out.append(
@@ -252,12 +256,12 @@ def band_stimuli_from_pattern(pattern: Mapping[str, Any]) -> List[Stimulus]:
                     "kind": KIND_AUDITORY_BAND,
                     "band_index": i,
                     "value": _clamp01(value),
-                    "envelope": _clamp01(envelope),
-                    "hold": hold,
-                    "provenance": provenance,
-                    "source_path": source_path,
+                    "envelope": _clamp01(pattern.get("envelope") or 0.0),
+                    "hold": str(pattern.get("hold") or HOLD_EMPTY),
+                    "provenance": PROVENANCE_VIRTUAL,
+                    "source_path": str(pattern.get("source_path") or SOURCE_PATH_VIRTUAL),
                 },
-                confidence=_clamp01(value),
+                confidence=_clamp01(sal[i]),  # salience over noise floor, not value
                 source="virtual_auditory_bank",
             )
         )
@@ -265,7 +269,7 @@ def band_stimuli_from_pattern(pattern: Mapping[str, Any]) -> List[Stimulus]:
 
 
 def assert_activation_pattern_contract(pattern: Mapping[str, Any], *, n: int = N_BANDS) -> None:
-    """Pure contract checker used by eval fixtures (no feel_line prose)."""
+    """Pure contract checker (no feel_line prose, no route label)."""
     if not isinstance(pattern, Mapping):
         raise AssertionError(f"activation pattern must be a mapping, got {type(pattern)!r}")
     bands = pattern.get("bands")
@@ -274,33 +278,25 @@ def assert_activation_pattern_contract(pattern: Mapping[str, Any], *, n: int = N
     if len(bands) != n:
         raise AssertionError(f"pattern.bands length must be {n}, got {len(bands)}")
     for i, v in enumerate(bands):
-        try:
-            fv = float(v)
-        except (TypeError, ValueError) as e:
-            raise AssertionError(f"bands[{i}] not float-compatible: {v!r}") from e
-        if not (0.0 <= fv <= 1.0):
-            raise AssertionError(f"bands[{i}]={fv} out of [0,1]")
-    env = pattern.get("envelope")
-    try:
-        env_f = float(env)
-    except (TypeError, ValueError) as e:
-        raise AssertionError(f"envelope must be float in [0,1], got {env!r}") from e
+        if not (0.0 <= float(v) <= 1.0):
+            raise AssertionError(f"bands[{i}]={float(v)} out of [0,1]")
+    env_f = float(pattern.get("envelope"))
     if not (0.0 <= env_f <= 1.0):
         raise AssertionError(f"envelope={env_f} out of [0,1]")
-    hold = pattern.get("hold")
-    if hold not in HOLD_VALUES:
-        raise AssertionError(f"hold must be one of {sorted(HOLD_VALUES)}, got {hold!r}")
+    if pattern.get("hold") not in HOLD_VALUES:
+        raise AssertionError(f"hold must be one of {sorted(HOLD_VALUES)}, got {pattern.get('hold')!r}")
     if pattern.get("provenance") != PROVENANCE_VIRTUAL:
         raise AssertionError(
             f"provenance must be {PROVENANCE_VIRTUAL!r}, got {pattern.get('provenance')!r}"
         )
+    for k in _FORBIDDEN:
+        if k in pattern:
+            raise AssertionError(f"pattern must not carry {k!r}")
 
 
 def mean_energy(pattern: Mapping[str, Any]) -> float:
     bands = pattern.get("bands") or []
-    if not bands:
-        return 0.0
-    return float(sum(float(x) for x in bands) / len(bands))
+    return float(sum(float(x) for x in bands) / len(bands)) if bands else 0.0
 
 
 def envelope_series_variance(series: Sequence[float]) -> float:
