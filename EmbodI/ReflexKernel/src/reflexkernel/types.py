@@ -237,21 +237,29 @@ class ResidualState(str, Enum):
     """What a sensor stage can honestly say about one channel (residual contract v0.3, C1 subset)."""
     PRESENT = "PRESENT"          # answered; magnitude above the declared rest
     QUIET = "QUIET"              # answered; a real zero
-    NOT_REACHED = "NOT_REACHED"  # the stage/link failed or gave garbage; the source's state is unknown
+    NOT_REACHED = "NOT_REACHED"  # missing: the link reports not connected (Bob 2026-12-12: the only "missing")
+    FAULT = "FAULT"              # the link is there but this read failed or was garbage; not missing
     NOT_THERE = "NOT_THERE"      # no source at this site/channel
 
 
 class ResidualReason(str, Enum):
     """Closed set. Required for every non-answered state."""
     NOT_CONNECTED = "NOT_CONNECTED"      # -> NOT_REACHED
-    READ_ERROR = "READ_ERROR"            # -> NOT_REACHED
-    INVALID_READING = "INVALID_READING"  # -> NOT_REACHED (NaN, garbage, empty answer)
-    STAGE_ERROR = "STAGE_ERROR"          # -> NOT_REACHED
+    READ_ERROR = "READ_ERROR"            # -> FAULT
+    INVALID_READING = "INVALID_READING"  # -> FAULT (NaN, garbage, empty answer)
+    STAGE_ERROR = "STAGE_ERROR"          # -> FAULT
     NOT_ENUMERATED = "NOT_ENUMERATED"    # -> NOT_THERE
     CHANNEL_ABSENT = "CHANNEL_ABSENT"    # -> NOT_THERE
 
 
 _ANSWERED = (ResidualState.PRESENT, ResidualState.QUIET)
+_REASONS_FOR = {
+    ResidualState.NOT_REACHED: frozenset({ResidualReason.NOT_CONNECTED}),
+    ResidualState.FAULT: frozenset(
+        {ResidualReason.READ_ERROR, ResidualReason.INVALID_READING, ResidualReason.STAGE_ERROR}
+    ),
+    ResidualState.NOT_THERE: frozenset({ResidualReason.NOT_ENUMERATED, ResidualReason.CHANNEL_ABSENT}),
+}
 
 
 @dataclass(frozen=True)
@@ -272,6 +280,8 @@ class Residual:
     afterglow: Optional[float]
     afterglow_basis: Optional[ResidualState]
     t_read: float
+    polls_missed: int = 0  # consecutive NOT_REACHED/NOT_CONNECTED polls on this channel, this one included
+
 
     def __post_init__(self) -> None:
         answered = self.state in _ANSWERED
@@ -279,6 +289,12 @@ class Residual:
             raise ValueError("an answered residual carries no reason")
         if not answered and self.reason is None:
             raise ValueError(f"{self.state.value} requires a reason")
+        if not answered and self.reason not in _REASONS_FOR[self.state]:
+            raise ValueError(f"{self.state.value} cannot carry reason {self.reason.value}")
+        if (self.polls_missed >= 1) != (self.state is ResidualState.NOT_REACHED):
+            raise ValueError("polls_missed >= 1 exactly when the state is NOT_REACHED")
+        if self.polls_missed < 0:
+            raise ValueError("polls_missed cannot be negative")
         if not answered and self.force is not None:
             raise ValueError(f"{self.state.value} carries no force")
         if answered and self.force is None:

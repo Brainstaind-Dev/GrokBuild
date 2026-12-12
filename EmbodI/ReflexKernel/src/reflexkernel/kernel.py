@@ -14,7 +14,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .config import ReflexKernelConfig, load_config
 from .logging import (
@@ -71,6 +71,9 @@ class ReflexKernel:
         self._last_tick_time = 0.0
         self._last_sensations: List[Any] = []  # set by interface when driving abstraction from Saddle inputs
         self._last_abstraction: Any = None  # last AbstractionOutput (One-Body cache)
+        # Residual carry lane: this tick's honest per-channel records, carried and never read here.
+        self.last_residuals: Tuple[Any, ...] = ()
+        self._tick_listeners: List[Callable[[int, Tuple[Any, ...]], None]] = []
 
         # Layers (populated in _init_layers)
         self.perception: Any = None
@@ -280,6 +283,8 @@ class ReflexKernel:
 
         # 1. Collect real + injected stimuli
         stimuli: StimulusBatch = self.perception.collect_all()
+        take = getattr(self.perception, "take_records", None)
+        residuals: Tuple[Any, ...] = take() if callable(take) else ()
 
         # Normalize extra_stimuli (abstraction to_stimuli() → dicts; API → Stimulus).
         from .types import normalize_stimuli
@@ -336,6 +341,14 @@ class ReflexKernel:
         self._emit("state", self.get_state())
 
         log_kernel_tick(self.logger, self.state.tick, len(actions), context)
+
+        # Residual carry: hand this tick's records downstream, same thread, same tick.
+        self.last_residuals = residuals
+        for listener in list(self._tick_listeners):
+            try:
+                listener(self.state.tick, residuals)
+            except Exception as e:
+                self.logger.warning("tick listener failed (records still carried): %s", e)
 
         # Simple rate limiting
         target_dt = 1.0 / max(1, self.cfg.kernel.tick_rate_hz)
@@ -400,6 +413,10 @@ class ReflexKernel:
             "demo_active": self.state.demo_active,
             "demo_name": self.state.demo_name,
         }
+
+    def add_tick_listener(self, listener: Callable[[int, Tuple[Any, ...]], None]) -> None:
+        """Downstream layers (e.g. Coherence) receive (tick, residuals) synchronously at the end of step()."""
+        self._tick_listeners.append(listener)
 
     def get_last_sensations(self) -> List[Any]:
         """Public accessor for the most recent coherent sensations (HI/Saddle path).

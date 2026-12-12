@@ -121,7 +121,7 @@ def _physical_zero(stims: List[Any]) -> bool:
 def test_residual_refuses_to_carry_a_magnitude_without_an_answer():
     kw = dict(stage_id="hardware", channel=0, site="torso_front", t_read=0.0)
     with pytest.raises(ValueError):
-        Residual(state=S.NOT_REACHED, reason=R.READ_ERROR, force=0.0, afterglow=None, afterglow_basis=None, **kw)
+        Residual(state=S.FAULT, reason=R.READ_ERROR, force=0.0, afterglow=None, afterglow_basis=None, **kw)
     with pytest.raises(ValueError):
         Residual(state=S.NOT_REACHED, reason=None, force=None, afterglow=None, afterglow_basis=None, **kw)
     with pytest.raises(ValueError):
@@ -147,11 +147,12 @@ def test_c1_probe1_four_situations_are_four_different_records():
     got = {n: _ch(s) for n, s in seats.items()}  # ... the record is not
     assert _kv(got["no_backend"]) == (S.NOT_THERE, R.NOT_ENUMERATED)
     assert _kv(got["not_connected"]) == (S.NOT_REACHED, R.NOT_CONNECTED)
-    assert _kv(got["read_raises"]) == (S.NOT_REACHED, R.READ_ERROR)
+    assert _kv(got["read_raises"]) == (S.FAULT, R.READ_ERROR)  # Bob 12-12: a read error is not missing
     assert _kv(got["calm_zero"]) == (S.QUIET, None)
     assert got["calm_zero"].force == 0.0  # a real zero
     for n in ("no_backend", "not_connected", "read_raises"):
         assert got[n].force is None, n
+    assert [got[n].polls_missed for n in seats] == [0, 1, 0, 0]
     assert len({_kv(r) for r in got.values()}) == 4
     assert all(len(s.last_records) == 4 for s in seats.values())
 
@@ -165,7 +166,7 @@ def test_c1_empty_answer_from_a_connected_backend_is_not_a_zero():
 
     s = _seat(Empty())
     assert s.poll() == []
-    assert _kv(_ch(s)) == (S.NOT_REACHED, R.INVALID_READING)
+    assert _kv(_ch(s)) == (S.FAULT, R.INVALID_READING)
 
 
 def test_c1_non_fail_open_still_raises():
@@ -195,10 +196,10 @@ def test_c2_press_then_backend_raises_no_physical_zero_and_glow_on_the_slow_lane
         assert out == [], "a failed read must not reach the kernel as a Stimulus"
         assert not _physical_zero(out)
         r = _ch(s)
-        assert _kv(r) == (S.NOT_REACHED, R.READ_ERROR)
+        assert _kv(r) == (S.FAULT, R.READ_ERROR) and r.polls_missed == 0
         assert r.force is None
         assert r.afterglow is not None and 0.0 < r.afterglow <= 0.5
-        assert r.afterglow_basis is S.NOT_REACHED
+        assert r.afterglow_basis is S.FAULT
 
 
 def test_c2_afterglow_math_is_untouched_by_failures():
@@ -259,12 +260,14 @@ def test_c2_through_the_kernel_no_physical_zero_reaches_reflex_core():
         k.step()  # press
         assert any((x.data or {}).get("value", 0) > 0 for x in seen[-1])
         bus.value = "raise"
+        got = []
         for _ in range(2):
             k.step()
             assert not any(_physical_zero([x]) for x in seen[-1])
             assert _ch(hw).force is None
-            assert _ch(hw).state is S.NOT_REACHED
-        assert _ch(hw).reason in (R.READ_ERROR, R.NOT_CONNECTED)
+            got.append((_ch(hw).state, _ch(hw).reason, _ch(hw).polls_missed))
+        # the real reader drops its link after a raised read, so the second poll is NOT_CONNECTED
+        assert got == [(S.FAULT, R.READ_ERROR, 0), (S.NOT_REACHED, R.NOT_CONNECTED, 1)]
     finally:
         k.stop()
 
@@ -305,8 +308,8 @@ def test_c5_force_raw_nan_is_invalid_not_zero_and_not_quiet():
     out = s.poll()
     assert out == []  # glow remains, but no fabricated physical 0.0
     r = _ch(s)
-    assert _kv(r) == (S.NOT_REACHED, R.INVALID_READING) and r.force is None
-    assert r.afterglow is not None and r.afterglow_basis is S.NOT_REACHED
+    assert _kv(r) == (S.FAULT, R.INVALID_READING) and r.force is None
+    assert r.afterglow is not None and r.afterglow_basis is S.FAULT
     s.force_raw({"fsr": [0.0, 0, 0, 0]})  # a real zero is still a real zero
     s.poll()
     assert _kv(_ch(s)) == (S.QUIET, None)
@@ -329,7 +332,7 @@ def test_c5_garbage_packets_are_invalid(garbage):
 
     s = _seat(B())
     assert s.poll() == []
-    assert _kv(_ch(s)) == (S.NOT_REACHED, R.INVALID_READING) and _ch(s).force is None
+    assert _kv(_ch(s)) == (S.FAULT, R.INVALID_READING) and _ch(s).force is None
 
 
 @pytest.mark.parametrize("junk", [float("nan"), "junk", None, b"x"])
@@ -345,7 +348,7 @@ def test_c5_adc_garbage_through_the_real_reader_is_invalid_not_zero(junk):
     assert raw["fsr"][0] == 0.0 and raw["fsr_invalid"] is True  # legacy packet value kept, flagged
     out = s.poll()
     assert out == []
-    assert _kv(_ch(s)) == (S.NOT_REACHED, R.INVALID_READING) and _ch(s).force is None
+    assert _kv(_ch(s)) == (S.FAULT, R.INVALID_READING) and _ch(s).force is None
     bus.value = 0  # a real zero is QUIET, and carries no invalid flag
     assert "fsr_invalid" not in reader.read_all()
     s.poll()
@@ -368,7 +371,7 @@ def test_stage_error_is_recorded_not_left_stale(monkeypatch):
     monkeypatch.setattr("reflexkernel.perception.hardware_sensor.extract_tier1", boom)
     s.force_raw({"fsr": [0.5, 0, 0, 0]})
     assert s.poll() == []
-    assert _kv(_ch(s)) == (S.NOT_REACHED, R.STAGE_ERROR)
+    assert _kv(_ch(s)) == (S.FAULT, R.STAGE_ERROR)
 
 
 # ----------------------------------------------------------------------------- g1

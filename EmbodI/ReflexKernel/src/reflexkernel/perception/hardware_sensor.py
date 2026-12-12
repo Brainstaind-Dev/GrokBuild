@@ -4,8 +4,9 @@ HardwareSensor — Tick-Door seat.
 A real Perception `Sensor` so one poll hits kernel.step.
 Physical reader is optional; missing chip / missing bus → empty poll (fail_open).
 Tests inject raw packets via `force_raw` (no board).
-C1-record: a failed read is recorded as NOT_REACHED/NOT_THERE (`last_records`), never as a
-physical 0.0 Stimulus. The feel-cache path is unchanged (C1-feel waits on Q4).
+C1-record: a failed read is recorded honestly (`last_records`), never as a physical 0.0
+Stimulus. Only NOT_CONNECTED is missing (NOT_REACHED, counted in polls_missed); a read error
+or garbage is FAULT. The feel-cache path is unchanged (C1-feel waits on Q4).
 Pad-Read (B): bind_backend(HardwareSensorReader); same poll updates feel-cache.
 """
 
@@ -44,6 +45,8 @@ class HardwareSensor(Sensor):
         self._forced_invalid = False  # force_raw got no usable channel-0 value (it pads 0.0 into _forced)
         self._glow_basis: Optional[ResidualState] = None
         self._last_records: Tuple[Residual, ...] = ()
+        self._records_fresh = False
+        self._polls_missed = 0  # consecutive NOT_CONNECTED polls on channel 0
         self._backend: Any = None
         self._map_owned = False
         self._feel_cache: Optional[Callable[[List[Any]], None]] = None
@@ -54,6 +57,13 @@ class HardwareSensor(Sensor):
     @property
     def last_records(self) -> Tuple[Residual, ...]:
         """Per-channel records from the latest poll (channel 0 = AIN0 seat; 1-3 CHANNEL_ABSENT)."""
+        return self._last_records
+
+    def take_records(self) -> Tuple[Residual, ...]:
+        """Records from a poll not yet handed on; () when no poll ran since the last take."""
+        if not self._records_fresh:
+            return ()
+        self._records_fresh = False
         return self._last_records
 
     def bind_backend(self, backend: Any) -> None:
@@ -182,13 +192,13 @@ class HardwareSensor(Sensor):
             force: Optional[float] = fast
             if fast > 0.0 and glow == fast:
                 self._glow_basis = state  # this answer (re)attacked the glow
+        elif why is ResidualReason.NOT_ENUMERATED:
+            state, force = ResidualState.NOT_THERE, None
+        elif why is ResidualReason.NOT_CONNECTED:
+            state, force = ResidualState.NOT_REACHED, None
         else:
-            state = (
-                ResidualState.NOT_THERE
-                if why is ResidualReason.NOT_ENUMERATED
-                else ResidualState.NOT_REACHED
-            )
-            force = None
+            state, force = ResidualState.FAULT, None
+        self._polls_missed = self._polls_missed + 1 if state is ResidualState.NOT_REACHED else 0
         if glow <= 0.0:
             self._glow_basis = None
         glow_out = glow if glow > 0.0 else None
@@ -196,6 +206,7 @@ class HardwareSensor(Sensor):
         ch0 = Residual(
             stage_id=self.name, channel=0, site="torso_front", state=state, reason=why,
             force=force, afterglow=glow_out, afterglow_basis=basis, t_read=now,
+            polls_missed=self._polls_missed,
         )
         absent = tuple(
             Residual(
@@ -205,6 +216,7 @@ class HardwareSensor(Sensor):
             )
             for i in (1, 2, 3)
         )
+        self._records_fresh = True
         return (ch0,) + absent
 
 
