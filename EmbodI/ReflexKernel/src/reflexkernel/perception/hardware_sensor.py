@@ -4,6 +4,8 @@ HardwareSensor — Tick-Door seat.
 A real Perception `Sensor` so one poll hits kernel.step.
 Physical reader is optional; missing chip / missing bus → empty poll (fail_open).
 Tests inject raw packets via `force_raw` (no board).
+C1-record: a failed read is recorded as NOT_REACHED/NOT_THERE (`last_records`), never as a
+physical 0.0 Stimulus. The feel-cache path is unchanged (C1-feel waits on Q4).
 Pad-Read (B): bind_backend(HardwareSensorReader); same poll updates feel-cache.
 """
 
@@ -11,9 +13,9 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from ..types import Modality, Stimulus
+from ..types import Modality, Residual, ResidualReason, ResidualState, Stimulus
 from .base import Sensor
 from .extract_tier1 import extract_tier1, fsr_to_unit
 
@@ -39,12 +41,20 @@ class HardwareSensor(Sensor):
         self._afterglow = 0.0
         self._afterglow_ts: Optional[float] = None
         self._forced: Optional[Dict[str, Any]] = None
+        self._forced_invalid = False  # force_raw got no usable channel-0 value (it pads 0.0 into _forced)
+        self._glow_basis: Optional[ResidualState] = None
+        self._last_records: Tuple[Residual, ...] = ()
         self._backend: Any = None
         self._map_owned = False
         self._feel_cache: Optional[Callable[[List[Any]], None]] = None
         force_fsr = c.get("force_fsr")
         if force_fsr is not None:
             self.force_raw({"fsr": [float(force_fsr), 0.0, 0.0, 0.0]})
+
+    @property
+    def last_records(self) -> Tuple[Residual, ...]:
+        """Per-channel records from the latest poll (channel 0 = AIN0 seat; 1-3 CHANNEL_ABSENT)."""
+        return self._last_records
 
     def bind_backend(self, backend: Any) -> None:
         """Pad-Read: HardwareSensorReader (fake bus or live chip). Same read_all() shape as Virtual."""
@@ -55,6 +65,7 @@ class HardwareSensor(Sensor):
         self._map_owned = bool(owned)
         if self._map_owned:
             self._forced = None
+            self._forced_invalid = False
 
     def bind_feel_cache(self, setter: Callable[[List[Any]], None]) -> None:
         """Same poll writes feel-cache. No second Sensor. No twin."""
@@ -64,9 +75,11 @@ class HardwareSensor(Sensor):
         """Bench inject in unit [0, 1]. None clears. Out-of-range FSR saturates; never leaks raw."""
         if raw is None:
             self._forced = None
+            self._forced_invalid = False
             return
         d = dict(raw)
         fsr = d.get("fsr")
+        self._forced_invalid = not (isinstance(fsr, (list, tuple)) and fsr and fsr_to_unit(fsr[0]) is not None)
         if isinstance(fsr, (list, tuple)):
             units: List[float] = []
             for x in fsr:
@@ -78,25 +91,30 @@ class HardwareSensor(Sensor):
         self._forced = d
 
     def _read_raw(self) -> Optional[Dict[str, Any]]:
-        if self._map_owned:
-            return self._read_backend()
-        if self._forced is not None:
-            return dict(self._forced)
-        return self._read_backend()
+        return self._read_classified()[0]
+
+    def _read_classified(self) -> Tuple[Optional[Dict[str, Any]], Optional[ResidualReason]]:
+        """(packet, why_not). why_not names the failure when channel 0 did not answer."""
+        if not self._map_owned and self._forced is not None:
+            return dict(self._forced), (ResidualReason.INVALID_READING if self._forced_invalid else None)
+        return self._read_backend_classified()
 
     def _read_backend(self) -> Optional[Dict[str, Any]]:
+        return self._read_backend_classified()[0]
+
+    def _read_backend_classified(self) -> Tuple[Optional[Dict[str, Any]], Optional[ResidualReason]]:
         if self._backend is None:
-            return None
+            return None, ResidualReason.NOT_ENUMERATED
         if hasattr(self._backend, "connected") and not self._backend.connected:
-            return None
+            return None, ResidualReason.NOT_CONNECTED
         try:
             if hasattr(self._backend, "read_all"):
-                return dict(self._backend.read_all() or {})
+                return dict(self._backend.read_all() or {}), None
         except Exception:
             if not self._fail_open:
                 raise
-            return None
-        return None
+            return None, ResidualReason.READ_ERROR
+        return None, ResidualReason.NOT_CONNECTED  # bound, but nothing to read with
 
     def _advance_afterglow(self, fast: float, now: float) -> float:
         """Instant attack, exponential release. Same [0, 1] unit as Stimulus.value."""
@@ -114,7 +132,7 @@ class HardwareSensor(Sensor):
 
     def poll(self) -> List[Stimulus]:
         try:
-            raw = self._read_raw()
+            raw, why = self._read_classified()
             now = time.perf_counter()
             fast = 0.0
             if raw:
@@ -123,6 +141,9 @@ class HardwareSensor(Sensor):
                     u = fsr_to_unit(fsr[0])
                     fast = 0.0 if u is None else u
             glow = self._advance_afterglow(fast, now)
+            if why is None:
+                why = _channel0_fault(raw)
+            self._last_records = self._build_records(now, why, fast, glow)
             if not raw and glow <= self._fsr_threshold:
                 if self._feel_cache is not None:
                     self._feel_cache([])
@@ -134,8 +155,12 @@ class HardwareSensor(Sensor):
             fsr[0] = fast
             packet["fsr"] = fsr
             packet["afterglow"] = glow
-            stims = extract_tier1(
-                packet, source=self.name, fsr_threshold=self._fsr_threshold
+            # C1-record: the packet above is fabricated when channel 0 did not answer.
+            # It still feeds the felt path (unchanged); it never becomes a physical Stimulus.
+            stims = (
+                extract_tier1(packet, source=self.name, fsr_threshold=self._fsr_threshold)
+                if why is None
+                else []
             )
             if self._feel_cache is not None:
                 self._feel_cache(_feel_from_raw(packet, threshold=self._fsr_threshold))
@@ -143,7 +168,56 @@ class HardwareSensor(Sensor):
         except Exception:
             if not self._fail_open:
                 raise
+            self._last_records = self._build_records(
+                time.perf_counter(), ResidualReason.STAGE_ERROR, 0.0, self._afterglow
+            )
             return []
+
+    def _build_records(
+        self, now: float, why: Optional[ResidualReason], fast: float, glow: float
+    ) -> Tuple[Residual, ...]:
+        """One record per channel. Channel 0 is the AIN0 seat; 1-3 are padding in the raw packet."""
+        if why is None:
+            state = ResidualState.PRESENT if fast > self._fsr_threshold else ResidualState.QUIET
+            force: Optional[float] = fast
+            if fast > 0.0 and glow == fast:
+                self._glow_basis = state  # this answer (re)attacked the glow
+        else:
+            state = (
+                ResidualState.NOT_THERE
+                if why is ResidualReason.NOT_ENUMERATED
+                else ResidualState.NOT_REACHED
+            )
+            force = None
+        if glow <= 0.0:
+            self._glow_basis = None
+        glow_out = glow if glow > 0.0 else None
+        basis = None if glow_out is None else (state if why is not None else (self._glow_basis or state))
+        ch0 = Residual(
+            stage_id=self.name, channel=0, site="torso_front", state=state, reason=why,
+            force=force, afterglow=glow_out, afterglow_basis=basis, t_read=now,
+        )
+        absent = tuple(
+            Residual(
+                stage_id=self.name, channel=i, site=None, state=ResidualState.NOT_THERE,
+                reason=ResidualReason.CHANNEL_ABSENT, force=None, afterglow=None,
+                afterglow_basis=None, t_read=now,
+            )
+            for i in (1, 2, 3)
+        )
+        return (ch0,) + absent
+
+
+def _channel0_fault(raw: Optional[Mapping[str, Any]]) -> Optional[ResidualReason]:
+    """INVALID_READING when a packet came back but channel 0 carries nothing usable."""
+    if not raw:
+        return ResidualReason.INVALID_READING  # an empty answer is not a zero
+    if raw.get("fsr_invalid"):
+        return ResidualReason.INVALID_READING
+    fsr = raw.get("fsr")
+    if not isinstance(fsr, (list, tuple)) or not fsr or fsr_to_unit(fsr[0]) is None:
+        return ResidualReason.INVALID_READING
+    return None
 
 
 def _feel_from_raw(raw: Mapping[str, Any], *, threshold: float = 0.0) -> List[Any]:

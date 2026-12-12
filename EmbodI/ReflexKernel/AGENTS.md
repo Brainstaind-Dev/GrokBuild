@@ -51,6 +51,7 @@ Stdio / WebSocket messages use JSON-lines. Common types:
 | `test_afferent_d0.py` | AfferentBus D0: topology park/reserve, no Stimulus |
 | `test_afterglow.py` | Two-path feel-cache: fast value + slow afterglow |
 | `test_afferent_pr1.py` | PR1 wrap: fixture software-green, no twin Sensor |
+| `test_c1_record.py` | C1-record (sim): failed read is NOT_REACHED/NOT_THERE, not a physical 0.0 (c1 c2 c4 c5); g1 felt output unchanged vs base commit |
 
 ## MCP server (agent tooling)
 

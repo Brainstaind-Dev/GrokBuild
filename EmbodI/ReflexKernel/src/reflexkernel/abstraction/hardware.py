@@ -19,19 +19,25 @@ from .schema import AbstractionOutput, DetailLevel
 ADC_FULL_SCALE_DEFAULT = 32767.0
 
 
-def adc_to_unit(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAULT) -> float:
-    """Map a raw ADC count to FSR unit in [0, 1]. AIN0 only at B."""
+def _adc_unit_or_none(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAULT) -> float | None:
+    """Unit in [0, 1], or None when the sample is garbage (not a number, NaN, bad full scale)."""
     try:
         v = float(adc)
     except (TypeError, ValueError):
-        return 0.0
+        return None
     fs = float(full_scale) if full_scale else ADC_FULL_SCALE_DEFAULT
     if fs <= 0:
-        return 0.0
+        return None
     u = v / fs
     if u != u:  # NaN
-        return 0.0
+        return None
     return max(0.0, min(1.0, u))
+
+
+def adc_to_unit(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAULT) -> float:
+    """Map a raw ADC count to FSR unit in [0, 1]. AIN0 only at B."""
+    u = _adc_unit_or_none(adc, full_scale)
+    return 0.0 if u is None else u
 
 
 class AIN0Bus(Protocol):
@@ -150,15 +156,19 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         except Exception:
             self._connected = False
             raise
-        unit = adc_to_unit(raw, self._full_scale)
+        unit = _adc_unit_or_none(raw, self._full_scale)
         now = time.perf_counter()
-        return {
-            "fsr": [unit, 0.0, 0.0, 0.0],  # AIN0 only
+        packet: Dict[str, Any] = {
+            "fsr": [0.0 if unit is None else unit, 0.0, 0.0, 0.0],  # AIN0 only
             "mpu": {"accel": [0.0, 0.0, 1.0], "gyro": [0.0, 0.0, 0.0]},
             "microphone": {"energy": 0.0, "onset": False},
             "dht22": {"ambient_temp": 0.0, "body_temp": 0.0},
             "ts": now,
         }
+        if unit is None:
+            # The packet keeps its legacy 0.0 (felt path unchanged); the record is told it is garbage.
+            packet["fsr_invalid"] = True
+        return packet
 
     def process(
         self,

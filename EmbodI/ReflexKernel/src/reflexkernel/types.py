@@ -233,6 +233,60 @@ class DemonstrationStep:
         }
 
 
+class ResidualState(str, Enum):
+    """What a sensor stage can honestly say about one channel (residual contract v0.3, C1 subset)."""
+    PRESENT = "PRESENT"          # answered; magnitude above the declared rest
+    QUIET = "QUIET"              # answered; a real zero
+    NOT_REACHED = "NOT_REACHED"  # the stage/link failed or gave garbage; the source's state is unknown
+    NOT_THERE = "NOT_THERE"      # no source at this site/channel
+
+
+class ResidualReason(str, Enum):
+    """Closed set. Required for every non-answered state."""
+    NOT_CONNECTED = "NOT_CONNECTED"      # -> NOT_REACHED
+    READ_ERROR = "READ_ERROR"            # -> NOT_REACHED
+    INVALID_READING = "INVALID_READING"  # -> NOT_REACHED (NaN, garbage, empty answer)
+    STAGE_ERROR = "STAGE_ERROR"          # -> NOT_REACHED
+    NOT_ENUMERATED = "NOT_ENUMERATED"    # -> NOT_THERE
+    CHANNEL_ABSENT = "CHANNEL_ABSENT"    # -> NOT_THERE
+
+
+_ANSWERED = (ResidualState.PRESENT, ResidualState.QUIET)
+
+
+@dataclass(frozen=True)
+class Residual:
+    """
+    One channel's honest record for one poll. Carries, never interprets.
+
+    No answered magnitude without an answer: `force` is None unless the source
+    answered. `afterglow` is the slow-lane glow; it may outlive an answer and always
+    names its basis state. It is never a stand-in for `force`.
+    """
+    stage_id: str
+    channel: int
+    site: Optional[str]
+    state: ResidualState
+    reason: Optional[ResidualReason]
+    force: Optional[float]
+    afterglow: Optional[float]
+    afterglow_basis: Optional[ResidualState]
+    t_read: float
+
+    def __post_init__(self) -> None:
+        answered = self.state in _ANSWERED
+        if answered and self.reason is not None:
+            raise ValueError("an answered residual carries no reason")
+        if not answered and self.reason is None:
+            raise ValueError(f"{self.state.value} requires a reason")
+        if not answered and self.force is not None:
+            raise ValueError(f"{self.state.value} carries no force")
+        if answered and self.force is None:
+            raise ValueError(f"{self.state.value} requires force")
+        if (self.afterglow is None) != (self.afterglow_basis is None):
+            raise ValueError("afterglow and afterglow_basis travel together")
+
+
 # Convenience type aliases
 StimulusBatch = List[Stimulus]
 ActionBatch = List[ReflexAction]
