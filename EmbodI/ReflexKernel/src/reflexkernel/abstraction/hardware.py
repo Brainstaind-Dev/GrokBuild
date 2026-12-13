@@ -100,6 +100,7 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         self._full_scale = float(c.get("adc_full_scale", ADC_FULL_SCALE_DEFAULT))
         self._bus: Optional[AIN0Bus] = None
         self._connected = False
+        self._injected = False  # bus handed in by connect(bus=...) (fake / fixture) vs opened live
 
     @property
     def connected(self) -> bool:
@@ -111,6 +112,7 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         Returns True only when AIN0 can be read. Silence stays disconnected.
         """
         self._connected = False
+        self._injected = bus is not None
         candidate: Optional[AIN0Bus] = bus
         if candidate is None:
             candidate = self._try_live_bus()
@@ -125,6 +127,28 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         self._bus = candidate
         self._connected = True
         return True
+
+    def _reconnect(self) -> bool:
+        """
+        One attempt, no wait, no scan. An injected bus is re-read as is. A live bus is closed and
+        reopened on the declared i2c_bus / i2c_address only (the same path connect() uses).
+        """
+        if self._injected:
+            if self._bus is None:
+                return False
+            try:
+                self._bus.read_ain0()
+            except Exception:
+                return False
+            return True
+        old = getattr(self._bus, "_smbus", None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        self._bus = self._try_live_bus()
+        return self._bus is not None
 
     def _try_live_bus(self) -> Optional[AIN0Bus]:
         """Optional ADS1115. No ACK / no smbus2 → None (fail_open at the Sensor)."""
@@ -154,7 +178,8 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         try:
             raw = self._bus.read_ain0()
         except Exception:
-            self._connected = False
+            # This poll is a READ_ERROR either way. Latch disconnected only if one reconnect fails.
+            self._connected = self._reconnect()
             raise
         unit = _adc_unit_or_none(raw, self._full_scale)
         now = time.perf_counter()
