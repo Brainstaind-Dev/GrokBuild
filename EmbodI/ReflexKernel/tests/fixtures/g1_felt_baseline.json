@@ -1,0 +1,700 @@
+{
+ "sensor_tau2": {
+  "felt": [
+   [],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.5,
+     "description": "Pressure at the sternum (0.50).",
+     "intensity": 0.5,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1186.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.5,
+     "description": "Pressure at the sternum (0.50).",
+     "intensity": 0.5,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1187.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.18393972058572117,
+     "description": "Afterglow at the sternum (0.18).",
+     "intensity": 0.18393972058572117,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1189.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.015098691711159252,
+     "description": "Afterglow at the sternum (0.02).",
+     "intensity": 0.015098691711159252,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1194.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.009157819444367091,
+     "description": "Afterglow at the sternum (0.01).",
+     "intensity": 0.009157819444367091,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1195.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.005554498269121154,
+     "description": "Afterglow at the sternum (0.01).",
+     "intensity": 0.005554498269121154,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1196.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.0020433857192320337,
+     "description": "Afterglow at the sternum (0.00).",
+     "intensity": 0.0020433857192320337,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1198.0,
+     "zone": "torso_front"
+    }
+   ],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.3,
+     "description": "Pressure at the sternum (0.30).",
+     "intensity": 0.3,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1306.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.18195919791379003,
+     "description": "Afterglow at the sternum (0.18).",
+     "intensity": 0.18195919791379003,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1307.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.02462549958716964,
+     "description": "Afterglow at the sternum (0.02).",
+     "intensity": 0.02462549958716964,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1311.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.005494691666620254,
+     "description": "Afterglow at the sternum (0.01).",
+     "intensity": 0.005494691666620254,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1314.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.7,
+     "description": "Pressure at the sternum (0.70).",
+     "intensity": 0.7,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1317.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.15619111210390085,
+     "description": "Afterglow at the sternum (0.16).",
+     "intensity": 0.15619111210390085,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1320.0,
+     "zone": "torso_front"
+    }
+   ]
+  ],
+  "forced_felt": [
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.6,
+     "description": "Pressure at the sternum (0.60).",
+     "intensity": 0.6,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1321.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.36391839582758007,
+     "description": "Afterglow at the sternum (0.36).",
+     "intensity": 0.36391839582758007,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1322.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.1338780960890579,
+     "description": "Afterglow at the sternum (0.13).",
+     "intensity": 0.1338780960890579,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1324.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.04925099917433928,
+     "description": "Afterglow at the sternum (0.05).",
+     "intensity": 0.04925099917433928,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1326.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.018118430053391102,
+     "description": "Afterglow at the sternum (0.02).",
+     "intensity": 0.018118430053391102,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1328.0,
+     "zone": "torso_front"
+    }
+   ],
+   []
+  ]
+ },
+ "sensor_tau35": {
+  "felt": [
+   [],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.5,
+     "description": "Pressure at the sternum (0.50).",
+     "intensity": 0.5,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1002.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.5,
+     "description": "Pressure at the sternum (0.50).",
+     "intensity": 0.5,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1003.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.4722295684974349,
+     "description": "Afterglow at the sternum (0.47).",
+     "intensity": 0.4722295684974349,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1005.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.4093653765389909,
+     "description": "Afterglow at the sternum (0.41).",
+     "intensity": 0.4093653765389909,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1010.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.3978347308208464,
+     "description": "Afterglow at the sternum (0.40).",
+     "intensity": 0.3978347308208464,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1011.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.3866288702415953,
+     "description": "Afterglow at the sternum (0.39).",
+     "intensity": 0.3866288702415953,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1012.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.36515516912567864,
+     "description": "Afterglow at the sternum (0.37).",
+     "intensity": 0.36515516912567864,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1014.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.34487413590165417,
+     "description": "Afterglow at the sternum (0.34).",
+     "intensity": 0.34487413590165417,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1016.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.32571952876552773,
+     "description": "Afterglow at the sternum (0.33).",
+     "intensity": 0.32571952876552773,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1018.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.30762878504026603,
+     "description": "Afterglow at the sternum (0.31).",
+     "intensity": 0.30762878504026603,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1020.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.29054281683391,
+     "description": "Afterglow at the sternum (0.29).",
+     "intensity": 0.29054281683391,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1022.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.27440581804701314,
+     "description": "Afterglow at the sternum (0.27).",
+     "intensity": 0.27440581804701314,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1024.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.2591650820990533,
+     "description": "Afterglow at the sternum (0.26).",
+     "intensity": 0.2591650820990533,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1026.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.24477082977847647,
+     "description": "Afterglow at the sternum (0.24).",
+     "intensity": 0.24477082977847647,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1028.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.23117604665409808,
+     "description": "Afterglow at the sternum (0.23).",
+     "intensity": 0.23117604665409808,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1030.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.04163302875515944,
+     "description": "Afterglow at the sternum (0.04).",
+     "intensity": 0.04163302875515944,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1090.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.017667926886977298,
+     "description": "Afterglow at the sternum (0.02).",
+     "intensity": 0.017667926886977298,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1120.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.017170272182443654,
+     "description": "Afterglow at the sternum (0.02).",
+     "intensity": 0.017170272182443654,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1121.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.3,
+     "description": "Pressure at the sternum (0.30).",
+     "intensity": 0.3,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1122.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.29154986250989434,
+     "description": "Afterglow at the sternum (0.29).",
+     "intensity": 0.29154986250989434,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1123.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.2600633699250545,
+     "description": "Afterglow at the sternum (0.26).",
+     "intensity": 0.2600633699250545,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1127.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.2387008384925079,
+     "description": "Afterglow at the sternum (0.24).",
+     "intensity": 0.2387008384925079,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1130.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.7,
+     "description": "Pressure at the sternum (0.70).",
+     "intensity": 0.7,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1133.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.6424995069198247,
+     "description": "Afterglow at the sternum (0.64).",
+     "intensity": 0.6424995069198247,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1136.0,
+     "zone": "torso_front"
+    }
+   ]
+  ],
+  "forced_felt": [
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.6,
+     "description": "Pressure at the sternum (0.60).",
+     "intensity": 0.6,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "sustained",
+     "ts": 1137.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.5830997250197887,
+     "description": "Afterglow at the sternum (0.58).",
+     "intensity": 0.5830997250197887,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1138.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.5507138630741355,
+     "description": "Afterglow at the sternum (0.55).",
+     "intensity": 0.5507138630741355,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1140.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.5201267398501089,
+     "description": "Afterglow at the sternum (0.52).",
+     "intensity": 0.5201267398501089,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1142.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.49123845184678905,
+     "description": "Afterglow at the sternum (0.49).",
+     "intensity": 0.49123845184678905,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1144.0,
+     "zone": "torso_front"
+    }
+   ],
+   [
+    {
+     "category": "contact_pressure",
+     "confidence": 0.15665916350361653,
+     "description": "Afterglow at the sternum (0.16).",
+     "intensity": 0.15665916350361653,
+     "source_features": [
+      "fsr.0"
+     ],
+     "temporal_quality": "lingering",
+     "ts": 1184.0,
+     "zone": "torso_front"
+    }
+   ]
+  ]
+ }
+}

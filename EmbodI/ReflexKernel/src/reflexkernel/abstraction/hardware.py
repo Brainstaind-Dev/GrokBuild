@@ -19,19 +19,25 @@ from .schema import AbstractionOutput, DetailLevel
 ADC_FULL_SCALE_DEFAULT = 32767.0
 
 
-def adc_to_unit(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAULT) -> float:
-    """Map a raw ADC count to FSR unit in [0, 1]. AIN0 only at B."""
+def _adc_unit_or_none(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAULT) -> float | None:
+    """Unit in [0, 1], or None when the sample is garbage (not a number, NaN, bad full scale)."""
     try:
         v = float(adc)
     except (TypeError, ValueError):
-        return 0.0
+        return None
     fs = float(full_scale) if full_scale else ADC_FULL_SCALE_DEFAULT
     if fs <= 0:
-        return 0.0
+        return None
     u = v / fs
     if u != u:  # NaN
-        return 0.0
+        return None
     return max(0.0, min(1.0, u))
+
+
+def adc_to_unit(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAULT) -> float:
+    """Map a raw ADC count to FSR unit in [0, 1]. AIN0 only at B."""
+    u = _adc_unit_or_none(adc, full_scale)
+    return 0.0 if u is None else u
 
 
 class AIN0Bus(Protocol):
@@ -41,10 +47,11 @@ class AIN0Bus(Protocol):
 
 
 class FakeAIN0Bus:
-    """In-process bus. No smbus2. Tests set `ain0` to a known count."""
+    """In-process bus. No smbus2. Tests set `ain0` to a known (signed) count."""
 
-    def __init__(self, ain0: int = 0) -> None:
+    def __init__(self, ain0: int = 0, config_word: Optional[int] = None) -> None:
         self.ain0 = int(ain0)
+        self.config_word = config_word  # None unless the fixture declares one
 
     def read_ain0(self) -> int:
         return int(self.ain0)
@@ -59,6 +66,8 @@ ADS1115_CONFIG_AIN0 = 0xC383
 
 class ADS1115AIN0Bus:
     """Live AIN0. Only constructed after a successful probe in connect()."""
+
+    config_word = ADS1115_CONFIG_AIN0  # the word read_ain0() writes before every conversion
 
     def __init__(self, smbus: Any, address: int = ADS1115_ADDR) -> None:
         self._smbus = smbus
@@ -94,6 +103,7 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         self._full_scale = float(c.get("adc_full_scale", ADC_FULL_SCALE_DEFAULT))
         self._bus: Optional[AIN0Bus] = None
         self._connected = False
+        self._injected = False  # bus handed in by connect(bus=...) (fake / fixture) vs opened live
 
     @property
     def connected(self) -> bool:
@@ -105,6 +115,7 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         Returns True only when AIN0 can be read. Silence stays disconnected.
         """
         self._connected = False
+        self._injected = bus is not None
         candidate: Optional[AIN0Bus] = bus
         if candidate is None:
             candidate = self._try_live_bus()
@@ -119,6 +130,28 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         self._bus = candidate
         self._connected = True
         return True
+
+    def _reconnect(self) -> bool:
+        """
+        One attempt, no wait, no scan. An injected bus is re-read as is. A live bus is closed and
+        reopened on the declared i2c_bus / i2c_address only (the same path connect() uses).
+        """
+        if self._injected:
+            if self._bus is None:
+                return False
+            try:
+                self._bus.read_ain0()
+            except Exception:
+                return False
+            return True
+        old = getattr(self._bus, "_smbus", None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        self._bus = self._try_live_bus()
+        return self._bus is not None
 
     def _try_live_bus(self) -> Optional[AIN0Bus]:
         """Optional ADS1115. No ACK / no smbus2 → None (fail_open at the Sensor)."""
@@ -148,17 +181,27 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         try:
             raw = self._bus.read_ain0()
         except Exception:
-            self._connected = False
+            # This poll is a READ_ERROR either way. Latch disconnected only if one reconnect fails.
+            self._connected = self._reconnect()
             raise
-        unit = adc_to_unit(raw, self._full_scale)
+        unit = _adc_unit_or_none(raw, self._full_scale)
         now = time.perf_counter()
-        return {
-            "fsr": [unit, 0.0, 0.0, 0.0],  # AIN0 only
+        packet: Dict[str, Any] = {
+            "fsr": [0.0 if unit is None else unit, 0.0, 0.0, 0.0],  # AIN0 only
             "mpu": {"accel": [0.0, 0.0, 1.0], "gyro": [0.0, 0.0, 0.0]},
             "microphone": {"energy": 0.0, "onset": False},
             "dht22": {"ambient_temp": 0.0, "body_temp": 0.0},
             "ts": now,
         }
+        if unit is None:
+            # The packet keeps its legacy 0.0 (felt path unchanged); the record is told it is garbage.
+            packet["fsr_invalid"] = True
+        else:
+            # R149, additive: the count as the chip gave it (signed, unclamped) and its config word.
+            # The legacy clamped fsr unit above is what the felt path reads; these keys are for the record.
+            packet["raw_counts"] = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+            packet["config_word"] = getattr(self._bus, "config_word", None)
+        return packet
 
     def process(
         self,

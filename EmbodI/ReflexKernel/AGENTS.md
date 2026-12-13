@@ -51,6 +51,11 @@ Stdio / WebSocket messages use JSON-lines. Common types:
 | `test_afferent_d0.py` | AfferentBus D0: topology park/reserve, no Stimulus |
 | `test_afterglow.py` | Two-path feel-cache: fast value + slow afterglow |
 | `test_afferent_pr1.py` | PR1 wrap: fixture software-green, no twin Sensor |
+| `test_c1_record.py` | C1-record (sim): failed read is NOT_REACHED/NOT_THERE, not a physical 0.0 (c1 c2 c4 c5); g1 felt output unchanged vs base commit |
+| `test_q1_absence.py` | Q1 carry lane + Coherence (same tick): only NOT_CONNECTED is missing; absence at 5 consecutive polls, noticed above the kernel |
+| `test_reader_reconnect.py` | Reader: a raised read is READ_ERROR; one reconnect on the declared bus before latching NOT_CONNECTED; no I2C scan |
+| `test_resting_line.py` | R149-R150 (sim): signed unclamped raw counts + config word on the record; witnessed rest sitting; q7, q9 (q8 sits beside g1) |
+| `test_rest_tiers.py` | Coherence rest tiers (sim): REST / FAINT_DEPARTURE / TOUCH gradient / UNKNOWN; edges unset by default; no band on the record |
 
 ## MCP server (agent tooling)
 

@@ -89,6 +89,15 @@ class SensorRegistry:
                 print(f"[perception] sensor {name} error: {exc}")
         return out
 
+    def take_records(self) -> tuple:
+        """Residual records the sensors wrote since the last take. Carried, never read here."""
+        out: list = []
+        for sensor in self._sensors.values():
+            take = getattr(sensor, "take_records", None)
+            if callable(take):
+                out.extend(take())
+        return tuple(out)
+
     @property
     def active(self) -> List[str]:
         return list(self._sensors.keys())
