@@ -459,6 +459,14 @@ def _run_driver_cached() -> Dict[str, Any]:
     return _CACHED["after"]
 
 
+def test_q8_resting_fixture_felt_is_identical_before_and_after(traces):
+    """q8 (Crosstalk 12-11): the signed idle fixture through the feel path, before and after the record change."""
+    before, after = traces
+    a, b = before["resting_q8"]["felt"], after["resting_q8"]["felt"]
+    assert len(a) == before["resting_q8"]["n"] and any(a)
+    assert _canon(a) == _canon(b)
+
+
 def test_g1_the_only_stimulus_change_is_the_fabricated_zero(traces):
     """Intended change, named: polls whose read failed while a glow remained lose their value-0.0 Stimulus."""
     before, after = traces

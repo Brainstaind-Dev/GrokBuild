@@ -47,10 +47,11 @@ class AIN0Bus(Protocol):
 
 
 class FakeAIN0Bus:
-    """In-process bus. No smbus2. Tests set `ain0` to a known count."""
+    """In-process bus. No smbus2. Tests set `ain0` to a known (signed) count."""
 
-    def __init__(self, ain0: int = 0) -> None:
+    def __init__(self, ain0: int = 0, config_word: Optional[int] = None) -> None:
         self.ain0 = int(ain0)
+        self.config_word = config_word  # None unless the fixture declares one
 
     def read_ain0(self) -> int:
         return int(self.ain0)
@@ -65,6 +66,8 @@ ADS1115_CONFIG_AIN0 = 0xC383
 
 class ADS1115AIN0Bus:
     """Live AIN0. Only constructed after a successful probe in connect()."""
+
+    config_word = ADS1115_CONFIG_AIN0  # the word read_ain0() writes before every conversion
 
     def __init__(self, smbus: Any, address: int = ADS1115_ADDR) -> None:
         self._smbus = smbus
@@ -193,6 +196,11 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         if unit is None:
             # The packet keeps its legacy 0.0 (felt path unchanged); the record is told it is garbage.
             packet["fsr_invalid"] = True
+        else:
+            # R149, additive: the count as the chip gave it (signed, unclamped) and its config word.
+            # The legacy clamped fsr unit above is what the felt path reads; these keys are for the record.
+            packet["raw_counts"] = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+            packet["config_word"] = getattr(self._bus, "config_word", None)
         return packet
 
     def process(

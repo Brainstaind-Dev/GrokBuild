@@ -139,6 +139,46 @@ def run_sensor_level(tau: float) -> Dict[str, Any]:
     return {"felt": felt, "stimuli": stims, "forced_felt": [f["felt"] for f in forced], "forced_n_stims": [f["n_stims"] for f in forced]}
 
 
+# q7/q8 signed idle fixture (Crosstalk 12-11): -3..+2, mean below zero, nearly half below zero.
+# Deterministic interleave of a fixed histogram; not the 11-15 trace, not a band.
+Q7_HISTOGRAM = ((-3, 30), (-2, 120), (-1, 300), (0, 280), (1, 100), (2, 20))
+
+
+def q7_idle_reads() -> List[int]:
+    pools = {v: n for v, n in Q7_HISTOGRAM}
+    out: List[int] = []
+    while any(pools.values()):
+        for v, _ in Q7_HISTOGRAM:
+            if pools[v]:
+                out.append(v)
+                pools[v] -= 1
+    return out
+
+
+def run_resting_q8() -> Dict[str, Any]:
+    """The q7 fixture, a press, release, and a flat stretch, through the real reader into the seat."""
+    from reflexkernel.abstraction.hardware import FakeAIN0Bus, HardwareSensorReader
+    from reflexkernel.perception.hardware_sensor import HardwareSensor
+
+    bus = FakeAIN0Bus(0)
+    bus.config_word = 0x42A3  # set as an attribute so the base tree runs the same fixture
+    rd = HardwareSensorReader({})
+    assert rd.connect(bus)
+    cache: List[Any] = []
+    s = HardwareSensor({"fail_open": True, "afterglow_tau_s": 35.0})
+    s.bind_feel_cache(lambda sens: cache.clear() or cache.extend(sens))
+    s.bind_backend(rd)
+    s.start()
+    seq = q7_idle_reads()[:120] + [25780, 25780, 0, -2, -3] + [-1] * 10 + q7_idle_reads()[120:200]
+    felt = []
+    for v in seq:
+        CLOCK.advance(0.004)  # 250 SPS
+        bus.ain0 = v
+        s.poll()
+        felt.append(_ser(cache))
+    return {"felt": felt, "n": len(seq)}
+
+
 class ScriptedBus:
     """Chip-level bus under HardwareSensorReader (real read_all path, incl. adc_to_unit)."""
 
@@ -222,7 +262,11 @@ def run_saddle_level() -> Dict[str, Any]:
 
 def main() -> None:
     _patch_clocks()
-    result: Dict[str, Any] = {"sensor_tau35": run_sensor_level(35.0), "sensor_tau2": run_sensor_level(2.0)}
+    result: Dict[str, Any] = {
+        "sensor_tau35": run_sensor_level(35.0),
+        "sensor_tau2": run_sensor_level(2.0),
+        "resting_q8": run_resting_q8(),
+    }
     if os.environ.get("G1_RK_ROOT"):
         result["saddle"] = run_saddle_level()
     Path(sys.argv[1]).write_text(json.dumps(result, sort_keys=True, indent=1, default=repr) + chr(10), encoding="utf-8")

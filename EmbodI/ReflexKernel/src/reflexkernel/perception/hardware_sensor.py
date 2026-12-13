@@ -16,9 +16,10 @@ import math
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from ..types import Modality, Residual, ResidualReason, ResidualState, Stimulus
+from ..types import Modality, Residual, ResidualReason, ResidualState, RestStatus, Stimulus
 from .base import Sensor
 from .extract_tier1 import extract_tier1, fsr_to_unit
+from .rest_sitting import RestSitting, RestTexture
 
 
 class HardwareSensor(Sensor):
@@ -47,6 +48,7 @@ class HardwareSensor(Sensor):
         self._last_records: Tuple[Residual, ...] = ()
         self._records_fresh = False
         self._polls_missed = 0  # consecutive NOT_CONNECTED polls on channel 0
+        self._rest: Optional[RestSitting] = None  # R150: None until a sitting is witnessed; never zero
         self._backend: Any = None
         self._map_owned = False
         self._feel_cache: Optional[Callable[[List[Any]], None]] = None
@@ -58,6 +60,16 @@ class HardwareSensor(Sensor):
     def last_records(self) -> Tuple[Residual, ...]:
         """Per-channel records from the latest poll (channel 0 = AIN0 seat; 1-3 CHANNEL_ABSENT)."""
         return self._last_records
+
+    @property
+    def rest_sitting(self) -> Optional[RestSitting]:
+        return self._rest
+
+    def set_rest_sitting(self, sitting: Optional[RestSitting]) -> None:
+        """R150: install this seat's witnessed empty sitting (None forgets it). Record only, never felt."""
+        if sitting is not None and not isinstance(sitting, RestSitting):
+            raise TypeError("set_rest_sitting takes a RestSitting from describe_sitting()")
+        self._rest = sitting
 
     def take_records(self) -> Tuple[Residual, ...]:
         """Records from a poll not yet handed on; () when no poll ran since the last take."""
@@ -153,7 +165,7 @@ class HardwareSensor(Sensor):
             glow = self._advance_afterglow(fast, now)
             if why is None:
                 why = _channel0_fault(raw)
-            self._last_records = self._build_records(now, why, fast, glow)
+            self._last_records = self._build_records(now, why, fast, glow, raw)
             if not raw and glow <= self._fsr_threshold:
                 if self._feel_cache is not None:
                     self._feel_cache([])
@@ -184,7 +196,12 @@ class HardwareSensor(Sensor):
             return []
 
     def _build_records(
-        self, now: float, why: Optional[ResidualReason], fast: float, glow: float
+        self,
+        now: float,
+        why: Optional[ResidualReason],
+        fast: float,
+        glow: float,
+        raw: Optional[Mapping[str, Any]] = None,
     ) -> Tuple[Residual, ...]:
         """One record per channel. Channel 0 is the AIN0 seat; 1-3 are padding in the raw packet."""
         if why is None:
@@ -203,10 +220,14 @@ class HardwareSensor(Sensor):
             self._glow_basis = None
         glow_out = glow if glow > 0.0 else None
         basis = None if glow_out is None else (state if why is not None else (self._glow_basis or state))
+        counts = _whole(raw.get("raw_counts")) if (why is None and raw) else None
+        word = _whole(raw.get("config_word")) if (why is None and raw) else None
+        rest_status, departure = self._rest_view(counts, word, answered=why is None)
         ch0 = Residual(
             stage_id=self.name, channel=0, site="torso_front", state=state, reason=why,
             force=force, afterglow=glow_out, afterglow_basis=basis, t_read=now,
-            polls_missed=self._polls_missed,
+            polls_missed=self._polls_missed, raw_counts=counts, config_word=word,
+            rest_status=rest_status, rest_departure=departure,
         )
         absent = tuple(
             Residual(
@@ -218,6 +239,24 @@ class HardwareSensor(Sensor):
         )
         self._records_fresh = True
         return (ch0,) + absent
+
+    def _rest_view(
+        self, counts: Optional[int], word: Optional[int], *, answered: bool
+    ) -> Tuple[RestStatus, Optional[float]]:
+        rest = self._rest
+        if rest is None:
+            return RestStatus.UNWITNESSED, None
+        if rest.texture is RestTexture.MISSING_UNKNOWN:
+            return RestStatus.TEXTURE_MISSING_UNKNOWN, None
+        if answered and word != rest.config_word:
+            return RestStatus.CONFIG_MISMATCH, None
+        if counts is None:
+            return RestStatus.WITNESSED, None
+        return RestStatus.WITNESSED, counts - rest.mean
+
+
+def _whole(x: Any) -> Optional[int]:
+    return x if isinstance(x, int) and not isinstance(x, bool) else None
 
 
 def _channel0_fault(raw: Optional[Mapping[str, Any]]) -> Optional[ResidualReason]:

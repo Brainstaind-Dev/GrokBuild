@@ -252,6 +252,14 @@ class ResidualReason(str, Enum):
     CHANNEL_ABSENT = "CHANNEL_ABSENT"    # -> NOT_THERE
 
 
+class RestStatus(str, Enum):
+    """Whether this seat's rest has been described (R150). Zero is never assumed to be rest."""
+    UNWITNESSED = "UNWITNESSED"                          # no witnessed empty sitting yet
+    WITNESSED = "WITNESSED"                              # rest described by a witnessed sitting
+    TEXTURE_MISSING_UNKNOWN = "TEXTURE_MISSING_UNKNOWN"  # the sitting had no spread: unknown, never rest
+    CONFIG_MISMATCH = "CONFIG_MISMATCH"                  # this read's config word differs from the sitting's
+
+
 _ANSWERED = (ResidualState.PRESENT, ResidualState.QUIET)
 _REASONS_FOR = {
     ResidualState.NOT_REACHED: frozenset({ResidualReason.NOT_CONNECTED}),
@@ -281,6 +289,13 @@ class Residual:
     afterglow_basis: Optional[ResidualState]
     t_read: float
     polls_missed: int = 0  # consecutive NOT_REACHED/NOT_CONNECTED polls on this channel, this one included
+    # R149: the read as the chip gave it. Whole, signed, never clamped. None when no count came back.
+    raw_counts: Optional[int] = None
+    config_word: Optional[int] = None    # the chip config the count was taken under
+    # R150: rest is the seat's own description. Departure is signed raw - sitting centre, no label,
+    # no threshold (how far is a touch stays Bob's pen). R151 (how rest is felt) is not here.
+    rest_status: Optional[RestStatus] = None
+    rest_departure: Optional[float] = None
 
 
     def __post_init__(self) -> None:
@@ -301,6 +316,14 @@ class Residual:
             raise ValueError(f"{self.state.value} requires force")
         if (self.afterglow is None) != (self.afterglow_basis is None):
             raise ValueError("afterglow and afterglow_basis travel together")
+        if not answered and (self.raw_counts is not None or self.config_word is not None):
+            raise ValueError(f"{self.state.value} carries no raw counts or config word")
+        if self.raw_counts is not None and (isinstance(self.raw_counts, bool) or not isinstance(self.raw_counts, int)):
+            raise ValueError("raw_counts is a whole count")
+        if self.rest_departure is not None and (
+            self.raw_counts is None or self.rest_status is not RestStatus.WITNESSED
+        ):
+            raise ValueError("a departure needs a raw count and a witnessed rest")
 
 
 # Convenience type aliases
