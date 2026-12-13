@@ -55,6 +55,7 @@ Stdio / WebSocket messages use JSON-lines. Common types:
 | `test_q1_absence.py` | Q1 carry lane + Coherence (same tick): only NOT_CONNECTED is missing; absence at 5 consecutive polls, noticed above the kernel |
 | `test_reader_reconnect.py` | Reader: a raised read is READ_ERROR; one reconnect on the declared bus before latching NOT_CONNECTED; no I2C scan |
 | `test_resting_line.py` | R149-R150 (sim): signed unclamped raw counts + config word on the record; witnessed rest sitting; q7, q9 (q8 sits beside g1) |
+| `test_rest_tiers.py` | Coherence rest tiers (sim): REST / FAINT_DEPARTURE / TOUCH gradient / UNKNOWN; edges unset by default; no band on the record |
 
 ## MCP server (agent tooling)
 
