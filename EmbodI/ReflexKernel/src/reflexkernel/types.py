@@ -233,6 +233,99 @@ class DemonstrationStep:
         }
 
 
+class ResidualState(str, Enum):
+    """What a sensor stage can honestly say about one channel (residual contract v0.3, C1 subset)."""
+    PRESENT = "PRESENT"          # answered; magnitude above the declared rest
+    QUIET = "QUIET"              # answered; a real zero
+    NOT_REACHED = "NOT_REACHED"  # missing: the link reports not connected (Bob 2026-12-12: the only "missing")
+    FAULT = "FAULT"              # the link is there but this read failed or was garbage; not missing
+    NOT_THERE = "NOT_THERE"      # no source at this site/channel
+
+
+class ResidualReason(str, Enum):
+    """Closed set. Required for every non-answered state."""
+    NOT_CONNECTED = "NOT_CONNECTED"      # -> NOT_REACHED
+    READ_ERROR = "READ_ERROR"            # -> FAULT
+    INVALID_READING = "INVALID_READING"  # -> FAULT (NaN, garbage, empty answer)
+    STAGE_ERROR = "STAGE_ERROR"          # -> FAULT
+    NOT_ENUMERATED = "NOT_ENUMERATED"    # -> NOT_THERE
+    CHANNEL_ABSENT = "CHANNEL_ABSENT"    # -> NOT_THERE
+
+
+class RestStatus(str, Enum):
+    """Whether this seat's rest has been described (R150). Zero is never assumed to be rest."""
+    UNWITNESSED = "UNWITNESSED"                          # no witnessed empty sitting yet
+    WITNESSED = "WITNESSED"                              # rest described by a witnessed sitting
+    TEXTURE_MISSING_UNKNOWN = "TEXTURE_MISSING_UNKNOWN"  # the sitting had no spread: unknown, never rest
+    CONFIG_MISMATCH = "CONFIG_MISMATCH"                  # this read's config word differs from the sitting's
+
+
+_ANSWERED = (ResidualState.PRESENT, ResidualState.QUIET)
+_REASONS_FOR = {
+    ResidualState.NOT_REACHED: frozenset({ResidualReason.NOT_CONNECTED}),
+    ResidualState.FAULT: frozenset(
+        {ResidualReason.READ_ERROR, ResidualReason.INVALID_READING, ResidualReason.STAGE_ERROR}
+    ),
+    ResidualState.NOT_THERE: frozenset({ResidualReason.NOT_ENUMERATED, ResidualReason.CHANNEL_ABSENT}),
+}
+
+
+@dataclass(frozen=True)
+class Residual:
+    """
+    One channel's honest record for one poll. Carries, never interprets.
+
+    No answered magnitude without an answer: `force` is None unless the source
+    answered. `afterglow` is the slow-lane glow; it may outlive an answer and always
+    names its basis state. It is never a stand-in for `force`.
+    """
+    stage_id: str
+    channel: int
+    site: Optional[str]
+    state: ResidualState
+    reason: Optional[ResidualReason]
+    force: Optional[float]
+    afterglow: Optional[float]
+    afterglow_basis: Optional[ResidualState]
+    t_read: float
+    polls_missed: int = 0  # consecutive NOT_REACHED/NOT_CONNECTED polls on this channel, this one included
+    # R149: the read as the chip gave it. Whole, signed, never clamped. None when no count came back.
+    raw_counts: Optional[int] = None
+    config_word: Optional[int] = None    # the chip config the count was taken under
+    # R150: rest is the seat's own description. Departure is signed raw - sitting centre, no label,
+    # no threshold (how far is a touch stays Bob's pen). R151 (how rest is felt) is not here.
+    rest_status: Optional[RestStatus] = None
+    rest_departure: Optional[float] = None
+
+
+    def __post_init__(self) -> None:
+        answered = self.state in _ANSWERED
+        if answered and self.reason is not None:
+            raise ValueError("an answered residual carries no reason")
+        if not answered and self.reason is None:
+            raise ValueError(f"{self.state.value} requires a reason")
+        if not answered and self.reason not in _REASONS_FOR[self.state]:
+            raise ValueError(f"{self.state.value} cannot carry reason {self.reason.value}")
+        if (self.polls_missed >= 1) != (self.state is ResidualState.NOT_REACHED):
+            raise ValueError("polls_missed >= 1 exactly when the state is NOT_REACHED")
+        if self.polls_missed < 0:
+            raise ValueError("polls_missed cannot be negative")
+        if not answered and self.force is not None:
+            raise ValueError(f"{self.state.value} carries no force")
+        if answered and self.force is None:
+            raise ValueError(f"{self.state.value} requires force")
+        if (self.afterglow is None) != (self.afterglow_basis is None):
+            raise ValueError("afterglow and afterglow_basis travel together")
+        if not answered and (self.raw_counts is not None or self.config_word is not None):
+            raise ValueError(f"{self.state.value} carries no raw counts or config word")
+        if self.raw_counts is not None and (isinstance(self.raw_counts, bool) or not isinstance(self.raw_counts, int)):
+            raise ValueError("raw_counts is a whole count")
+        if self.rest_departure is not None and (
+            self.raw_counts is None or self.rest_status is not RestStatus.WITNESSED
+        ):
+            raise ValueError("a departure needs a raw count and a witnessed rest")
+
+
 # Convenience type aliases
 StimulusBatch = List[Stimulus]
 ActionBatch = List[ReflexAction]
