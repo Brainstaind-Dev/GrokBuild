@@ -296,6 +296,9 @@ class Residual:
     # no threshold (how far is a touch stays Bob's pen). R151 (how rest is felt) is not here.
     rest_status: Optional[RestStatus] = None
     rest_departure: Optional[float] = None
+    # H-b: the seat's top. True = this count is at or above the seat's witnessed ceiling ("at or above,
+    # more unknown"), never a measured maximum. False whenever no ceiling is witnessed. A touch-pad fact.
+    clipped: bool = False
 
 
     def __post_init__(self) -> None:
@@ -324,6 +327,10 @@ class Residual:
             self.raw_counts is None or self.rest_status is not RestStatus.WITNESSED
         ):
             raise ValueError("a departure needs a raw count and a witnessed rest")
+        if not isinstance(self.clipped, bool):
+            raise ValueError("clipped is a bool mark")
+        if self.clipped and (not answered or self.raw_counts is None):
+            raise ValueError("clipped needs an answered read with a raw count")
 
 
 # Convenience type aliases

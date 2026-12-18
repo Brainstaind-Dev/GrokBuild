@@ -81,6 +81,9 @@ class ChannelCoherence:
     departure: Optional[float] = None    # signed raw counts from the seat's witnessed centre
     direction: Optional[int] = None      # sign of departure: -1 or +1 (None when departure is None or 0)
     touch_excess: Optional[float] = None  # TOUCH only: |departure| - faint_max, grows with the departure
+    # H-b / H-d: carried from the record. True = at or above the seat's witnessed ceiling, more unknown.
+    # A touch-pad fact: the gradient tops out here. Never harm, and no magnitude is read as harm.
+    clipped: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,6 +149,7 @@ def fuse(
                 departure=r.rest_departure,
                 direction=_direction(r.rest_departure),
                 touch_excess=excess,
+                clipped=r.clipped,
             )
         )
     return CoherenceFrame(tick=tick, channels=tuple(out), seq=seq)
