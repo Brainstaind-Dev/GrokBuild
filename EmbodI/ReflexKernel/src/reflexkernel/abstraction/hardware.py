@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Dict, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from .base import AbstractFeatureExtractor
 from .schema import AbstractionOutput, DetailLevel
@@ -63,6 +63,12 @@ class AIN0Bus(Protocol):
     def read_ain0(self) -> int: ...
 
 
+class MultiChannelAINBus(Protocol):
+    """Narrow multi-channel analog bus (AIN0..AIN3)."""
+
+    def read_channel(self, channel: int) -> int | float: ...
+
+
 class FakeAIN0Bus:
     """In-process bus. No smbus2. Tests set `ain0` to a known (signed) count."""
 
@@ -74,11 +80,77 @@ class FakeAIN0Bus:
         return int(self.ain0)
 
 
-# ADS1115 default address; config = AIN0 vs GND, PGA ±4.096 V, single-shot, 128 SPS.
+# ADS1115 default address; config = AINx vs GND, PGA ±4.096 V, single-shot, 128 SPS.
 ADS1115_ADDR = 0x48
 ADS1115_REG_CONV = 0x00
 ADS1115_REG_CONFIG = 0x01
 ADS1115_CONFIG_AIN0 = 0xC383
+ADS1115_CONFIG_AIN: Tuple[int, int, int, int] = (0xC383, 0xD383, 0xE383, 0xF383)
+
+
+class FakeAINBus:
+    """In-process 4-channel bus for tests and dry runs. No smbus2."""
+
+    def __init__(
+        self,
+        counts: Optional[Dict[int, Any] | Sequence[Any]] = None,
+        *,
+        config_words: Optional[Dict[int, Optional[int]] | Sequence[Optional[int]]] = None,
+        errors: Optional[Dict[int, Exception]] = None,
+        disconnected: bool = False,
+    ) -> None:
+        self.counts: Dict[int, Any] = {0: 0, 1: 0, 2: 0, 3: 0}
+        if isinstance(counts, dict):
+            for k, v in counts.items():
+                self.counts[int(k)] = v
+        elif counts is not None:
+            for i, v in enumerate(counts):
+                if i < 4:
+                    self.counts[i] = v
+
+        self.config_words: Dict[int, Optional[int]] = {
+            i: ADS1115_CONFIG_AIN[i] for i in range(4)
+        }
+        if isinstance(config_words, dict):
+            for k, v in config_words.items():
+                self.config_words[int(k)] = v
+        elif config_words is not None:
+            for i, v in enumerate(config_words):
+                if i < 4:
+                    self.config_words[i] = v
+
+        self.errors: Dict[int, Exception] = dict(errors or {})
+        self.disconnected: bool = bool(disconnected)
+
+    @property
+    def config_word(self) -> Optional[int]:
+        return self.config_words.get(0)
+
+    def config_word_for(self, channel: int) -> Optional[int]:
+        return self.config_words.get(int(channel))
+
+    def set_channel(self, channel: int, count: Any) -> None:
+        self.counts[int(channel)] = count
+
+    def set_error(self, channel: int, exc: Optional[Exception]) -> None:
+        ch = int(channel)
+        if exc is None:
+            self.errors.pop(ch, None)
+        else:
+            self.errors[ch] = exc
+
+    def read_channel(self, channel: int) -> Any:
+        ch = int(channel)
+        if ch not in (0, 1, 2, 3):
+            raise ValueError(f"ADS1115 channel out of range: {ch}")
+        if self.disconnected:
+            raise OSError("FakeAINBus disconnected")
+        if ch in self.errors:
+            raise self.errors[ch]
+        return self.counts.get(ch, 0)
+
+    def read_ain0(self) -> Any:
+        return self.read_channel(0)
 
 
 class ADS1115AIN0Bus:
@@ -103,11 +175,67 @@ class ADS1115AIN0Bus:
         return raw
 
 
+class ADS1115AINBus:
+    """Live multi-channel ADS1115 (AIN0..AIN3, ±4.096 V PGA, single-shot 128 SPS)."""
+
+    config_word = ADS1115_CONFIG_AIN0
+
+    def __init__(
+        self,
+        smbus: Any,
+        address: int = ADS1115_ADDR,
+        settle_s: float = 0.015,
+    ) -> None:
+        self._smbus = smbus
+        self._address = int(address)
+        self._settle_s = max(0.008, float(settle_s))
+
+    def config_word_for(self, channel: int) -> int:
+        ch = int(channel)
+        if ch not in (0, 1, 2, 3):
+            raise ValueError(f"ADS1115 channel out of range: {ch}")
+        return ADS1115_CONFIG_AIN[ch]
+
+    def read_channel(self, channel: int) -> int:
+        cfg = self.config_word_for(channel)
+        self._smbus.write_i2c_block_data(
+            self._address, ADS1115_REG_CONFIG, [(cfg >> 8) & 0xFF, cfg & 0xFF]
+        )
+        time.sleep(self._settle_s)
+        # Verify OS-ready bit (bit 15 == 1) before reading conversion register.
+        ready = False
+        for _ in range(4):
+            rb = self._smbus.read_i2c_block_data(self._address, ADS1115_REG_CONFIG, 2)
+            if (int(rb[0]) & 0x80) != 0:
+                ready = True
+                break
+            time.sleep(0.002)
+        if not ready:
+            raise TimeoutError(f"ADS1115 channel {channel} conversion not ready")
+        data = self._smbus.read_i2c_block_data(self._address, ADS1115_REG_CONV, 2)
+        raw = (int(data[0]) << 8) | int(data[1])
+        if raw > 32767:
+            raw -= 65536
+        return raw
+
+    def read_ain0(self) -> int:
+        return self.read_channel(0)
+
+
+def _bus_config_word(bus: Any, channel: int) -> Optional[int]:
+    fn = getattr(bus, "config_word_for", None)
+    if callable(fn):
+        return fn(channel)
+    if channel == 0:
+        return getattr(bus, "config_word", None)
+    return None
+
+
 class HardwareSensorReader(AbstractFeatureExtractor):
     """
     Physical reader with the same `read_all()` shape as VirtualSensorSimulator.
 
-    `connect(bus=...)` is connected only after a successful AIN0 read.
+    `connect(bus=...)` is connected only after a successful read.
     Never set connected on silence.
     """
 
@@ -118,28 +246,40 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         c = self.config or {}
         self._fail_open = bool(c.get("fail_open", True))
         self._full_scale = float(c.get("adc_full_scale", ADC_FULL_SCALE_DEFAULT))
-        self._bus: Optional[AIN0Bus] = None
+        raw_ch = c.get("channels", c.get("fsr_channels", 1))
+        self._channels = max(1, min(4, int(raw_ch if raw_ch is not None else 1)))
+        self._bus: Optional[Any] = None
         self._connected = False
         self._injected = False  # bus handed in by connect(bus=...) (fake / fixture) vs opened live
+
+    @property
+    def channels(self) -> int:
+        return self._channels
 
     @property
     def connected(self) -> bool:
         return bool(self._connected)
 
-    def connect(self, bus: Optional[AIN0Bus] = None) -> bool:
+    def _probe_bus(self, candidate: Any) -> None:
+        if self._channels > 1 and hasattr(candidate, "read_channel"):
+            candidate.read_channel(0)
+        else:
+            candidate.read_ain0()
+
+    def connect(self, bus: Optional[Any] = None) -> bool:
         """
-        Attach a bus. FakeAIN0Bus in tests; live chip only if a read succeeds.
-        Returns True only when AIN0 can be read. Silence stays disconnected.
+        Attach a bus. FakeAIN0Bus / FakeAINBus in tests; live chip only if a read succeeds.
+        Returns True only when the bus can be read. Silence stays disconnected.
         """
         self._connected = False
         self._injected = bus is not None
-        candidate: Optional[AIN0Bus] = bus
+        candidate: Optional[Any] = bus
         if candidate is None:
             candidate = self._try_live_bus()
         if candidate is None:
             return False
         try:
-            candidate.read_ain0()
+            self._probe_bus(candidate)
         except Exception:
             self._bus = None
             self._connected = False
@@ -157,7 +297,7 @@ class HardwareSensorReader(AbstractFeatureExtractor):
             if self._bus is None:
                 return False
             try:
-                self._bus.read_ain0()
+                self._probe_bus(self._bus)
             except Exception:
                 return False
             return True
@@ -170,7 +310,7 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         self._bus = self._try_live_bus()
         return self._bus is not None
 
-    def _try_live_bus(self) -> Optional[AIN0Bus]:
+    def _try_live_bus(self) -> Optional[Any]:
         """Optional ADS1115. No ACK / no smbus2 → None (fail_open at the Sensor)."""
         try:
             from smbus2 import SMBus  # type: ignore
@@ -181,8 +321,12 @@ class HardwareSensorReader(AbstractFeatureExtractor):
         smbus = None
         try:
             smbus = SMBus(bus_id)
-            live = ADS1115AIN0Bus(smbus, address=addr)
-            live.read_ain0()
+            if self._channels > 1:
+                live: Any = ADS1115AINBus(smbus, address=addr)
+                live.read_channel(0)
+            else:
+                live = ADS1115AIN0Bus(smbus, address=addr)
+                live.read_ain0()
             return live
         except Exception:
             if smbus is not None:
@@ -195,6 +339,11 @@ class HardwareSensorReader(AbstractFeatureExtractor):
     def read_all(self) -> Dict[str, Any]:
         if not self._connected or self._bus is None:
             raise RuntimeError("HardwareSensorReader not connected. Call connect() first.")
+        if self._channels == 1:
+            return self._read_all_single()
+        return self._read_all_multi()
+
+    def _read_all_single(self) -> Dict[str, Any]:
         try:
             raw = self._bus.read_ain0()
         except Exception:
@@ -221,6 +370,63 @@ class HardwareSensorReader(AbstractFeatureExtractor):
             # The legacy clamped fsr unit above is what the felt path reads; these keys are for the record.
             packet["raw_counts"] = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
             packet["config_word"] = getattr(self._bus, "config_word", None)
+        return packet
+
+    def _read_all_multi(self) -> Dict[str, Any]:
+        fsr_units: List[float] = [0.0, 0.0, 0.0, 0.0]
+        raw_by_ch: List[Optional[int]] = [None, None, None, None]
+        cfg_by_ch: List[Optional[int]] = [None, None, None, None]
+        invalid_by_ch: List[bool] = [False, False, False, False]
+        errors_by_ch: List[bool] = [False, False, False, False]
+        first_exc: Optional[Exception] = None
+        any_answered = False
+
+        for ch in range(self._channels):
+            try:
+                if hasattr(self._bus, "read_channel"):
+                    raw = self._bus.read_channel(ch)
+                elif ch == 0:
+                    raw = self._bus.read_ain0()
+                else:
+                    raise RuntimeError(f"Bus does not support channel {ch}")
+                any_answered = True
+            except Exception as exc:
+                errors_by_ch[ch] = True
+                if first_exc is None:
+                    first_exc = exc
+                continue
+
+            unit = _adc_unit_or_none(raw, self._full_scale)
+            if unit is None:
+                invalid_by_ch[ch] = True
+                fsr_units[ch] = 0.0
+                raw_by_ch[ch] = None
+                cfg_by_ch[ch] = None
+            else:
+                fsr_units[ch] = unit
+                raw_by_ch[ch] = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+                cfg_by_ch[ch] = _bus_config_word(self._bus, ch)
+
+        if not any_answered and first_exc is not None:
+            self._connected = self._reconnect()
+            raise first_exc
+
+        now = time.perf_counter()
+        packet: Dict[str, Any] = {
+            "fsr": fsr_units,
+            "raw_counts": raw_by_ch[0],
+            "config_word": cfg_by_ch[0],
+            "raw_counts_by_channel": raw_by_ch,
+            "config_words": cfg_by_ch,
+            "fsr_invalid_channels": invalid_by_ch,
+            "fsr_errors": errors_by_ch,
+            "mpu": {"accel": [0.0, 0.0, 1.0], "gyro": [0.0, 0.0, 0.0]},
+            "microphone": {"energy": 0.0, "onset": False},
+            "dht22": {"ambient_temp": 0.0, "body_temp": 0.0},
+            "ts": now,
+        }
+        if invalid_by_ch[0]:
+            packet["fsr_invalid"] = True
         return packet
 
     def process(

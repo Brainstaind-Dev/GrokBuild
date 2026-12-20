@@ -60,6 +60,10 @@ class HardwarePerceptionConfig(BaseModel):
     fsr_threshold: float = 0.0
     force_fsr: Optional[float] = None  # bench hold, unit [0, 1]; out-of-range saturates
     afterglow_tau_s: float = 35.0  # slow path; covers ~30s feel sample window
+    fsr_channels: int = 1  # 1 = AIN0 only (default); 4 = AIN0..AIN3
+    fsr_sites: Optional[List[str]] = None  # None -> ["torso_front"] for 1ch
+    i2c_bus: int = 1
+    i2c_address: int = 0x48
 
 
 class PerceptionConfig(BaseModel):
