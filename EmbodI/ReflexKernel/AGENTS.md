@@ -56,6 +56,7 @@ Stdio / WebSocket messages use JSON-lines. Common types:
 | `test_reader_reconnect.py` | Reader: a raised read is READ_ERROR; one reconnect on the declared bus before latching NOT_CONNECTED; no I2C scan |
 | `test_resting_line.py` | R149-R150 (sim): signed unclamped raw counts + config word on the record; witnessed rest sitting; q7, q9 (q8 sits beside g1) |
 | `test_rest_tiers.py` | Coherence rest tiers (sim): REST / FAINT_DEPARTURE / TOUCH gradient / UNKNOWN; edges unset by default; no band on the record |
+| `test_awake_and_awaiting.py` | Awake-and-awaiting boot unit (`scripts/pi/embodi_awake.py` + `scripts/pi/systemd/`): 14 brief §6 fixtures, fakes only |
 
 ## MCP server (agent tooling)
 
