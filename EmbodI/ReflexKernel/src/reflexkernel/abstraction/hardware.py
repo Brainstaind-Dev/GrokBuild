@@ -8,6 +8,7 @@ Silence is not connected. Missing chip / missing bus fail_open at the Sensor.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any, Dict, Optional, Protocol
 
@@ -20,7 +21,7 @@ ADC_FULL_SCALE_DEFAULT = 32767.0
 
 
 def _adc_unit_or_none(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAULT) -> float | None:
-    """Unit in [0, 1], or None when the sample is garbage (not a number, NaN, bad full scale)."""
+    """Unit in [0, 1], or None when the sample is garbage (not a number, NaN, +/-inf, bad full scale)."""
     try:
         v = float(adc)
     except (TypeError, ValueError):
@@ -29,9 +30,25 @@ def _adc_unit_or_none(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAU
     if fs <= 0:
         return None
     u = v / fs
-    if u != u:  # NaN
+    if not math.isfinite(u):  # NaN or +/-inf (R154): a non-number is not a reading
         return None
     return max(0.0, min(1.0, u))
+
+
+def _is_infinite(x: Any) -> bool:
+    try:
+        return math.isinf(float(x))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _legacy_clamped_unit(raw: Any, unit: float | None, full_scale: float) -> float | None:
+    """The unit the felt path read before R154: same as unit, except +/-inf keeps its old clamp (+inf 1.0, -inf 0.0)."""
+    if unit is None and _is_infinite(raw):
+        fs = float(full_scale) if full_scale else ADC_FULL_SCALE_DEFAULT
+        if fs > 0:
+            return 1.0 if float(raw) > 0 else 0.0
+    return unit
 
 
 def adc_to_unit(adc: float | int, full_scale: float = ADC_FULL_SCALE_DEFAULT) -> float:
@@ -185,9 +202,12 @@ class HardwareSensorReader(AbstractFeatureExtractor):
             self._connected = self._reconnect()
             raise
         unit = _adc_unit_or_none(raw, self._full_scale)
+        # Felt path unchanged (H-c): the legacy clamped fsr keeps what it read before, so +/-inf still
+        # clamps there (1.0 / 0.0). Only the record is told the sample is a non-number.
+        legacy = _legacy_clamped_unit(raw, unit, self._full_scale)
         now = time.perf_counter()
         packet: Dict[str, Any] = {
-            "fsr": [0.0 if unit is None else unit, 0.0, 0.0, 0.0],  # AIN0 only
+            "fsr": [0.0 if legacy is None else legacy, 0.0, 0.0, 0.0],  # AIN0 only
             "mpu": {"accel": [0.0, 0.0, 1.0], "gyro": [0.0, 0.0, 0.0]},
             "microphone": {"energy": 0.0, "onset": False},
             "dht22": {"ambient_temp": 0.0, "body_temp": 0.0},

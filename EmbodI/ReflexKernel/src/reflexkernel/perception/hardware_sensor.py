@@ -18,7 +18,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ..types import Modality, Residual, ResidualReason, ResidualState, RestStatus, Stimulus
 from .base import Sensor
-from .extract_tier1 import extract_tier1, fsr_to_unit
+from .ceiling_sitting import CeilingSitting
+from .extract_tier1 import extract_tier1, fsr_to_unit, is_non_number
 from .rest_sitting import RestSitting, RestTexture
 
 
@@ -49,6 +50,7 @@ class HardwareSensor(Sensor):
         self._records_fresh = False
         self._polls_missed = 0  # consecutive NOT_CONNECTED polls on channel 0
         self._rest: Optional[RestSitting] = None  # R150: None until a sitting is witnessed; never zero
+        self._ceiling: Optional[CeilingSitting] = None  # H-b: None until a full press is witnessed; never a number
         self._backend: Any = None
         self._map_owned = False
         self._feel_cache: Optional[Callable[[List[Any]], None]] = None
@@ -70,6 +72,16 @@ class HardwareSensor(Sensor):
         if sitting is not None and not isinstance(sitting, RestSitting):
             raise TypeError("set_rest_sitting takes a RestSitting from describe_sitting()")
         self._rest = sitting
+
+    @property
+    def ceiling_sitting(self) -> Optional[CeilingSitting]:
+        return self._ceiling
+
+    def set_ceiling_sitting(self, sitting: Optional[CeilingSitting]) -> None:
+        """H-b: install this seat's witnessed full press (None forgets it). Record only, never felt."""
+        if sitting is not None and not isinstance(sitting, CeilingSitting):
+            raise TypeError("set_ceiling_sitting takes a CeilingSitting from describe_full_press()")
+        self._ceiling = sitting
 
     def take_records(self) -> Tuple[Residual, ...]:
         """Records from a poll not yet handed on; () when no poll ran since the last take."""
@@ -101,7 +113,9 @@ class HardwareSensor(Sensor):
             return
         d = dict(raw)
         fsr = d.get("fsr")
-        self._forced_invalid = not (isinstance(fsr, (list, tuple)) and fsr and fsr_to_unit(fsr[0]) is not None)
+        self._forced_invalid = not (
+            isinstance(fsr, (list, tuple)) and fsr and fsr_to_unit(fsr[0]) is not None
+        ) or (isinstance(fsr, (list, tuple)) and bool(fsr) and is_non_number(fsr[0]))  # R154: +/-inf too
         if isinstance(fsr, (list, tuple)):
             units: List[float] = []
             for x in fsr:
@@ -223,11 +237,12 @@ class HardwareSensor(Sensor):
         counts = _whole(raw.get("raw_counts")) if (why is None and raw) else None
         word = _whole(raw.get("config_word")) if (why is None and raw) else None
         rest_status, departure = self._rest_view(counts, word, answered=why is None)
+        clipped = self._clipped(counts, word, answered=why is None)
         ch0 = Residual(
             stage_id=self.name, channel=0, site="torso_front", state=state, reason=why,
             force=force, afterglow=glow_out, afterglow_basis=basis, t_read=now,
             polls_missed=self._polls_missed, raw_counts=counts, config_word=word,
-            rest_status=rest_status, rest_departure=departure,
+            rest_status=rest_status, rest_departure=departure, clipped=clipped,
         )
         absent = tuple(
             Residual(
@@ -255,6 +270,15 @@ class HardwareSensor(Sensor):
         return RestStatus.WITNESSED, counts - rest.mean
 
 
+    def _clipped(self, counts: Optional[int], word: Optional[int], *, answered: bool) -> bool:
+        """H-b: True only for an answered read with a count, under the ceiling sitting's config word,
+        at or above the seat's witnessed ceiling. "At or above, more unknown"; never a measured maximum."""
+        top = self._ceiling
+        if top is None or not answered or counts is None or word != top.config_word:
+            return False
+        return counts >= top.ceiling
+
+
 def _whole(x: Any) -> Optional[int]:
     return x if isinstance(x, int) and not isinstance(x, bool) else None
 
@@ -268,6 +292,8 @@ def _channel0_fault(raw: Optional[Mapping[str, Any]]) -> Optional[ResidualReason
     fsr = raw.get("fsr")
     if not isinstance(fsr, (list, tuple)) or not fsr or fsr_to_unit(fsr[0]) is None:
         return ResidualReason.INVALID_READING
+    if is_non_number(fsr[0]):
+        return ResidualReason.INVALID_READING  # R154: +/-inf is not a reading
     return None
 
 

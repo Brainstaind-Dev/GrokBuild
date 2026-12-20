@@ -7,6 +7,7 @@ Theater noise stays in VirtualSensorSimulator.read_all, not here.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Mapping
 
 from ..types import Modality, Stimulus
@@ -20,6 +21,14 @@ def _f(x: Any) -> float | None:
     if v != v:  # NaN
         return None
     return v
+
+
+def is_non_number(x: Any) -> bool:
+    """True for NaN and +/-inf (R154: a non-number is not a reading). Values that do not parse are left on their old path."""
+    try:
+        return not math.isfinite(float(x))
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def fsr_to_unit(x: Any) -> float | None:
@@ -51,8 +60,11 @@ def extract_tier1(
     fsr = raw.get("fsr") or []
     if not isinstance(fsr, (list, tuple)):
         fsr = []
-    glow0 = fsr_to_unit(raw.get("afterglow"))
+    glow_raw = raw.get("afterglow")
+    glow0 = None if is_non_number(glow_raw) else fsr_to_unit(glow_raw)  # a +/-inf glow is not a lingering touch
     for i, val in enumerate(fsr):
+        if is_non_number(val):
+            continue  # R154: NaN and +/-inf are not a touch; never a full press, never quiet
         v = fsr_to_unit(val)
         if v is None:
             continue
