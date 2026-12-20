@@ -146,7 +146,11 @@ class ReflexKernel:
                 reader = HardwareSensorReader(hw_dict)
                 reader.connect()  # live AIN0 ACK, or stay disconnected (no connect-on-silence)
                 hs.bind_backend(reader)
-                hs.bind_feel_cache(self.set_last_sensations)
+                self._hardware_reader = reader
+                _max_sens = max(3, int(hw_dict.get("fsr_channels", 1) or 1))
+                hs.bind_feel_cache(
+                    lambda sens, _n=_max_sens: self.set_last_sensations(sens, max_count=_n)
+                )
                 registry.register("hardware", hs)
                 self.logger.info(
                     "HardwareSensor registered (Tick-Door + Pad-Read, fail_open=%s, reader_connected=%s)",
@@ -235,12 +239,13 @@ class ReflexKernel:
     # ------------------------------------------------------------------
 
     def _apply_afferent_wrap(self) -> None:
-        """PR1: wrap existing HardwareSensor. Afterglow stays on the seat. No twin."""
+        """PR1+: wrap existing HardwareSensor via AfferentBus. Afterglow stays on the seat. No twin."""
         hs = self.perception.get("hardware") if self.perception is not None else None
         bus = self.afferent
         if hs is None or bus is None:
             return
-        owned = bool(bus.site_map_owned("torso_front"))
+        sites = list(getattr(hs, "sites", ("torso_front",)) or ("torso_front",))
+        owned = any(bool(bus.site_map_owned(s)) for s in sites)
         if hasattr(hs, "set_map_owned"):
             hs.set_map_owned(owned)
         wrapped = bus.wrap_reader("hardware_pad") if hasattr(bus, "wrap_reader") else None
@@ -498,18 +503,3 @@ class ReflexKernel:
             return {"ok": True}
         if c == "stop":
             self.stop()
-            return {"ok": True}
-        return {"ok": False, "error": f"unknown command: {c}"}
-
-    # Convenience for demos / tests
-    def run_for_ticks(self, n: int, inject: Optional[List[Dict[str, Any]]] = None) -> List[List[ReflexAction]]:
-        """Run N ticks, optionally injecting thought seeds each tick."""
-        results: List[List[ReflexAction]] = []
-        inject = inject or []
-        for i in range(n):
-            seed = inject[i] if i < len(inject) else None
-            if seed:
-                self.inject_thought_seed(seed)
-            actions = self.step()
-            results.append(actions)
-        return results

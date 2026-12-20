@@ -14,13 +14,28 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..types import Modality, Residual, ResidualReason, ResidualState, RestStatus, Stimulus
 from .base import Sensor
 from .ceiling_sitting import CeilingSitting
 from .extract_tier1 import extract_tier1, fsr_to_unit, is_non_number
 from .rest_sitting import RestSitting, RestTexture
+
+
+DEFAULT_FSR_SITES_4CH: Tuple[str, str, str, str] = (
+    "torso_front",
+    "torso_lower_front",
+    "torso_left_flank",
+    "torso_right_flank",
+)
+
+_SITE_LABELS: Dict[str, str] = {
+    "torso_front": "the sternum",
+    "torso_lower_front": "below the sternum",
+    "torso_left_flank": "the left flank",
+    "torso_right_flank": "the right flank",
+}
 
 
 class HardwareSensor(Sensor):
@@ -41,16 +56,40 @@ class HardwareSensor(Sensor):
         self._fail_open = bool(c.get("fail_open", True))
         self._fsr_threshold = float(c.get("fsr_threshold", 0.0))
         self._afterglow_tau_s = float(c.get("afterglow_tau_s", 35.0))  # covers ~30s feel sample window
+        raw_ch = c.get("fsr_channels", 1)
+        self._fsr_channels = max(1, min(4, int(raw_ch if raw_ch is not None else 1)))
+        raw_sites = c.get("fsr_sites")
+        if isinstance(raw_sites, (list, tuple)) and raw_sites:
+            sites = [str(s) for s in raw_sites[: self._fsr_channels]]
+            while len(sites) < self._fsr_channels:
+                sites.append(DEFAULT_FSR_SITES_4CH[len(sites)])
+            self._fsr_sites: Tuple[str, ...] = tuple(sites)
+        elif self._fsr_channels == 1:
+            self._fsr_sites = ("torso_front",)
+        else:
+            self._fsr_sites = DEFAULT_FSR_SITES_4CH[: self._fsr_channels]
+
+        # Channel-0 attributes preserved directly for 1-channel compatibility.
         self._afterglow = 0.0
         self._afterglow_ts: Optional[float] = None
         self._forced: Optional[Dict[str, Any]] = None
         self._forced_invalid = False  # force_raw got no usable channel-0 value (it pads 0.0 into _forced)
+        self._forced_invalid_channels: List[bool] = [False, False, False, False]
         self._glow_basis: Optional[ResidualState] = None
         self._last_records: Tuple[Residual, ...] = ()
         self._records_fresh = False
         self._polls_missed = 0  # consecutive NOT_CONNECTED polls on channel 0
         self._rest: Optional[RestSitting] = None  # R150: None until a sitting is witnessed; never zero
         self._ceiling: Optional[CeilingSitting] = None  # H-b: None until a full press is witnessed; never a number
+
+        # Per-channel state for multi-channel seats (0..3).
+        self._afterglows: List[float] = [0.0, 0.0, 0.0, 0.0]
+        self._afterglow_ts_list: List[Optional[float]] = [None, None, None, None]
+        self._glow_bases: List[Optional[ResidualState]] = [None, None, None, None]
+        self._polls_missed_list: List[int] = [0, 0, 0, 0]
+        self._rests: Dict[int, Optional[RestSitting]] = {0: None, 1: None, 2: None, 3: None}
+        self._ceilings: Dict[int, Optional[CeilingSitting]] = {0: None, 1: None, 2: None, 3: None}
+
         self._backend: Any = None
         self._map_owned = False
         self._feel_cache: Optional[Callable[[List[Any]], None]] = None
@@ -59,29 +98,55 @@ class HardwareSensor(Sensor):
             self.force_raw({"fsr": [float(force_fsr), 0.0, 0.0, 0.0]})
 
     @property
+    def fsr_channels(self) -> int:
+        return self._fsr_channels
+
+    @property
+    def sites(self) -> Tuple[str, ...]:
+        return self._fsr_sites
+
+    @property
     def last_records(self) -> Tuple[Residual, ...]:
-        """Per-channel records from the latest poll (channel 0 = AIN0 seat; 1-3 CHANNEL_ABSENT)."""
+        """Per-channel records from the latest poll (seated channels; unseated CHANNEL_ABSENT)."""
         return self._last_records
 
     @property
     def rest_sitting(self) -> Optional[RestSitting]:
         return self._rest
 
-    def set_rest_sitting(self, sitting: Optional[RestSitting]) -> None:
-        """R150: install this seat's witnessed empty sitting (None forgets it). Record only, never felt."""
+    def rest_sitting_for(self, channel: int = 0) -> Optional[RestSitting]:
+        ch = int(channel)
+        return self._rest if ch == 0 else self._rests.get(ch)
+
+    def set_rest_sitting(self, sitting: Optional[RestSitting], channel: int = 0) -> None:
+        """R150: install a seat's witnessed empty sitting (None forgets it). Record only, never felt."""
         if sitting is not None and not isinstance(sitting, RestSitting):
             raise TypeError("set_rest_sitting takes a RestSitting from describe_sitting()")
-        self._rest = sitting
+        ch = int(channel)
+        if ch not in (0, 1, 2, 3):
+            raise ValueError(f"channel out of range: {ch}")
+        self._rests[ch] = sitting
+        if ch == 0:
+            self._rest = sitting
 
     @property
     def ceiling_sitting(self) -> Optional[CeilingSitting]:
         return self._ceiling
 
-    def set_ceiling_sitting(self, sitting: Optional[CeilingSitting]) -> None:
-        """H-b: install this seat's witnessed full press (None forgets it). Record only, never felt."""
+    def ceiling_sitting_for(self, channel: int = 0) -> Optional[CeilingSitting]:
+        ch = int(channel)
+        return self._ceiling if ch == 0 else self._ceilings.get(ch)
+
+    def set_ceiling_sitting(self, sitting: Optional[CeilingSitting], channel: int = 0) -> None:
+        """H-b: install a seat's witnessed full press (None forgets it). Record only, never felt."""
         if sitting is not None and not isinstance(sitting, CeilingSitting):
             raise TypeError("set_ceiling_sitting takes a CeilingSitting from describe_full_press()")
-        self._ceiling = sitting
+        ch = int(channel)
+        if ch not in (0, 1, 2, 3):
+            raise ValueError(f"channel out of range: {ch}")
+        self._ceilings[ch] = sitting
+        if ch == 0:
+            self._ceiling = sitting
 
     def take_records(self) -> Tuple[Residual, ...]:
         """Records from a poll not yet handed on; () when no poll ran since the last take."""
@@ -100,6 +165,7 @@ class HardwareSensor(Sensor):
         if self._map_owned:
             self._forced = None
             self._forced_invalid = False
+            self._forced_invalid_channels = [False, False, False, False]
 
     def bind_feel_cache(self, setter: Callable[[List[Any]], None]) -> None:
         """Same poll writes feel-cache. No second Sensor. No twin."""
@@ -110,20 +176,33 @@ class HardwareSensor(Sensor):
         if raw is None:
             self._forced = None
             self._forced_invalid = False
+            self._forced_invalid_channels = [False, False, False, False]
             return
         d = dict(raw)
         fsr = d.get("fsr")
         self._forced_invalid = not (
             isinstance(fsr, (list, tuple)) and fsr and fsr_to_unit(fsr[0]) is not None
         ) or (isinstance(fsr, (list, tuple)) and bool(fsr) and is_non_number(fsr[0]))  # R154: +/-inf too
+        inv_ch = [False, False, False, False]
         if isinstance(fsr, (list, tuple)):
             units: List[float] = []
-            for x in fsr:
-                u = fsr_to_unit(x)
-                units.append(0.0 if u is None else u)
-            while len(units) < 4:
-                units.append(0.0)
+            for idx in range(4):
+                if idx < len(fsr):
+                    x = fsr[idx]
+                    u = fsr_to_unit(x)
+                    if u is None or is_non_number(x):
+                        inv_ch[idx] = True
+                        units.append(0.0 if u is None else u)
+                    else:
+                        units.append(u)
+                else:
+                    inv_ch[idx] = idx < self._fsr_channels
+                    units.append(0.0)
             d["fsr"] = units[:4]
+        else:
+            for idx in range(self._fsr_channels):
+                inv_ch[idx] = True
+        self._forced_invalid_channels = inv_ch
         self._forced = d
 
     def _read_raw(self) -> Optional[Dict[str, Any]]:
@@ -132,7 +211,11 @@ class HardwareSensor(Sensor):
     def _read_classified(self) -> Tuple[Optional[Dict[str, Any]], Optional[ResidualReason]]:
         """(packet, why_not). why_not names the failure when channel 0 did not answer."""
         if not self._map_owned and self._forced is not None:
-            return dict(self._forced), (ResidualReason.INVALID_READING if self._forced_invalid else None)
+            pkt = dict(self._forced)
+            if self._fsr_channels > 1:
+                pkt["fsr_invalid_channels"] = list(self._forced_invalid_channels)
+                return pkt, None
+            return pkt, (ResidualReason.INVALID_READING if self._forced_invalid else None)
         return self._read_backend_classified()
 
     def _read_backend(self) -> Optional[Dict[str, Any]]:
@@ -164,9 +247,33 @@ class HardwareSensor(Sensor):
             self._afterglow *= math.exp(-dt / tau)
         if self._afterglow < 1e-3:
             self._afterglow = 0.0
+        self._afterglows[0] = self._afterglow
+        self._afterglow_ts_list[0] = self._afterglow_ts
         return self._afterglow
 
+    def _advance_afterglow_ch(self, channel: int, fast: float, now: float) -> float:
+        if channel == 0:
+            return self._advance_afterglow(fast, now)
+        tau = max(1e-6, self._afterglow_tau_s)
+        prev_ts = self._afterglow_ts_list[channel]
+        self._afterglow_ts_list[channel] = now
+        glow = self._afterglows[channel]
+        if fast >= glow:
+            glow = fast
+        elif prev_ts is not None:
+            dt = max(0.0, now - prev_ts)
+            glow *= math.exp(-dt / tau)
+        if glow < 1e-3:
+            glow = 0.0
+        self._afterglows[channel] = glow
+        return glow
+
     def poll(self) -> List[Stimulus]:
+        if self._fsr_channels == 1:
+            return self._poll_single()
+        return self._poll_multi()
+
+    def _poll_single(self) -> List[Stimulus]:
         try:
             raw, why = self._read_classified()
             now = time.perf_counter()
@@ -209,6 +316,80 @@ class HardwareSensor(Sensor):
             )
             return []
 
+    def _poll_multi(self) -> List[Stimulus]:
+        try:
+            raw, bus_why = self._read_classified()
+            now = time.perf_counter()
+            fsr_raw = raw.get("fsr") if isinstance(raw, Mapping) else None
+            ch_whys: List[Optional[ResidualReason]] = []
+            fasts: List[float] = []
+            glows: List[float] = []
+
+            for ch in range(self._fsr_channels):
+                ch_why = bus_why if bus_why is not None else _channel_fault(raw, ch)
+                ch_whys.append(ch_why)
+                if ch_why is None and isinstance(fsr_raw, (list, tuple)) and ch < len(fsr_raw):
+                    u = fsr_to_unit(fsr_raw[ch])
+                    fast_ch = 0.0 if u is None else u
+                else:
+                    fast_ch = 0.0
+                fasts.append(fast_ch)
+                glows.append(self._advance_afterglow_ch(ch, fast_ch, now))
+
+            self._last_records = self._build_records_multi(now, ch_whys, fasts, glows, raw)
+
+            any_valid = any(w is None for w in ch_whys)
+            any_glow = any(g > self._fsr_threshold for g in glows)
+            if not any_valid and not any_glow:
+                if self._feel_cache is not None:
+                    self._feel_cache([])
+                return []
+
+            # C1-record: a faulted/unconnected channel never produces a physical Stimulus.
+            stim_fsr: List[Any] = [None, None, None, None]
+            stim_glows: List[Any] = [None, None, None, None]
+            for ch in range(self._fsr_channels):
+                if ch_whys[ch] is None:
+                    stim_fsr[ch] = fasts[ch]
+                    stim_glows[ch] = glows[ch]
+
+            stim_packet: Dict[str, Any] = {
+                "fsr": stim_fsr,
+                "afterglow": stim_glows[0],
+                "afterglows": stim_glows,
+                "ts": float((raw or {}).get("ts") or now),
+            }
+            stims = extract_tier1(
+                stim_packet,
+                source=self.name,
+                fsr_threshold=self._fsr_threshold,
+                fsr_sites=self._fsr_sites,
+            )
+            if self._feel_cache is not None:
+                self._feel_cache(
+                    _feel_from_raw_multi(
+                        fasts=fasts,
+                        glows=glows,
+                        whys=ch_whys,
+                        sites=self._fsr_sites,
+                        ts=float((raw or {}).get("ts") or now),
+                        threshold=self._fsr_threshold,
+                    )
+                )
+            return stims
+        except Exception:
+            if not self._fail_open:
+                raise
+            now = time.perf_counter()
+            self._last_records = self._build_records_multi(
+                now,
+                [ResidualReason.STAGE_ERROR] * self._fsr_channels,
+                [0.0] * self._fsr_channels,
+                list(self._afterglows[: self._fsr_channels]),
+                None,
+            )
+            return []
+
     def _build_records(
         self,
         now: float,
@@ -230,8 +411,10 @@ class HardwareSensor(Sensor):
         else:
             state, force = ResidualState.FAULT, None
         self._polls_missed = self._polls_missed + 1 if state is ResidualState.NOT_REACHED else 0
+        self._polls_missed_list[0] = self._polls_missed
         if glow <= 0.0:
             self._glow_basis = None
+        self._glow_bases[0] = self._glow_basis
         glow_out = glow if glow > 0.0 else None
         basis = None if glow_out is None else (state if why is not None else (self._glow_basis or state))
         counts = _whole(raw.get("raw_counts")) if (why is None and raw) else None
@@ -239,7 +422,7 @@ class HardwareSensor(Sensor):
         rest_status, departure = self._rest_view(counts, word, answered=why is None)
         clipped = self._clipped(counts, word, answered=why is None)
         ch0 = Residual(
-            stage_id=self.name, channel=0, site="torso_front", state=state, reason=why,
+            stage_id=self.name, channel=0, site=self._fsr_sites[0], state=state, reason=why,
             force=force, afterglow=glow_out, afterglow_basis=basis, t_read=now,
             polls_missed=self._polls_missed, raw_counts=counts, config_word=word,
             rest_status=rest_status, rest_departure=departure, clipped=clipped,
@@ -255,10 +438,109 @@ class HardwareSensor(Sensor):
         self._records_fresh = True
         return (ch0,) + absent
 
+    def _build_records_multi(
+        self,
+        now: float,
+        whys: Sequence[Optional[ResidualReason]],
+        fasts: Sequence[float],
+        glows: Sequence[float],
+        raw: Optional[Mapping[str, Any]] = None,
+    ) -> Tuple[Residual, ...]:
+        raw_by_ch = raw.get("raw_counts_by_channel") if isinstance(raw, Mapping) else None
+        cfg_by_ch = raw.get("config_words") if isinstance(raw, Mapping) else None
+        recs: List[Residual] = []
+        for ch in range(self._fsr_channels):
+            why = whys[ch]
+            fast = fasts[ch]
+            glow = glows[ch]
+            if why is None:
+                state = ResidualState.PRESENT if fast > self._fsr_threshold else ResidualState.QUIET
+                force: Optional[float] = fast
+                if fast > 0.0 and glow == fast:
+                    self._glow_bases[ch] = state
+            elif why is ResidualReason.NOT_ENUMERATED:
+                state, force = ResidualState.NOT_THERE, None
+            elif why is ResidualReason.NOT_CONNECTED:
+                state, force = ResidualState.NOT_REACHED, None
+            else:
+                state, force = ResidualState.FAULT, None
+
+            self._polls_missed_list[ch] = (
+                self._polls_missed_list[ch] + 1 if state is ResidualState.NOT_REACHED else 0
+            )
+            if glow <= 0.0:
+                self._glow_bases[ch] = None
+            if ch == 0:
+                self._polls_missed = self._polls_missed_list[0]
+                self._glow_basis = self._glow_bases[0]
+
+            glow_out = glow if glow > 0.0 else None
+            basis = (
+                None
+                if glow_out is None
+                else (state if why is not None else (self._glow_bases[ch] or state))
+            )
+
+            counts: Optional[int] = None
+            word: Optional[int] = None
+            if why is None and raw is not None:
+                if isinstance(raw_by_ch, (list, tuple)) and ch < len(raw_by_ch):
+                    counts = _whole(raw_by_ch[ch])
+                elif ch == 0:
+                    counts = _whole(raw.get("raw_counts"))
+                if isinstance(cfg_by_ch, (list, tuple)) and ch < len(cfg_by_ch):
+                    word = _whole(cfg_by_ch[ch])
+                elif ch == 0:
+                    word = _whole(raw.get("config_word"))
+
+            rest_status, departure = self._rest_view_for(ch, counts, word, answered=why is None)
+            clipped = self._clipped_for(ch, counts, word, answered=why is None)
+            recs.append(
+                Residual(
+                    stage_id=self.name,
+                    channel=ch,
+                    site=self._fsr_sites[ch],
+                    state=state,
+                    reason=why,
+                    force=force,
+                    afterglow=glow_out,
+                    afterglow_basis=basis,
+                    t_read=now,
+                    polls_missed=self._polls_missed_list[ch],
+                    raw_counts=counts,
+                    config_word=word,
+                    rest_status=rest_status,
+                    rest_departure=departure,
+                    clipped=clipped,
+                )
+            )
+
+        for ch in range(self._fsr_channels, 4):
+            recs.append(
+                Residual(
+                    stage_id=self.name,
+                    channel=ch,
+                    site=None,
+                    state=ResidualState.NOT_THERE,
+                    reason=ResidualReason.CHANNEL_ABSENT,
+                    force=None,
+                    afterglow=None,
+                    afterglow_basis=None,
+                    t_read=now,
+                )
+            )
+        self._records_fresh = True
+        return tuple(recs)
+
     def _rest_view(
         self, counts: Optional[int], word: Optional[int], *, answered: bool
     ) -> Tuple[RestStatus, Optional[float]]:
-        rest = self._rest
+        return self._rest_view_for(0, counts, word, answered=answered)
+
+    def _rest_view_for(
+        self, channel: int, counts: Optional[int], word: Optional[int], *, answered: bool
+    ) -> Tuple[RestStatus, Optional[float]]:
+        rest = self.rest_sitting_for(channel)
         if rest is None:
             return RestStatus.UNWITNESSED, None
         if rest.texture is RestTexture.MISSING_UNKNOWN:
@@ -269,11 +551,15 @@ class HardwareSensor(Sensor):
             return RestStatus.WITNESSED, None
         return RestStatus.WITNESSED, counts - rest.mean
 
-
     def _clipped(self, counts: Optional[int], word: Optional[int], *, answered: bool) -> bool:
         """H-b: True only for an answered read with a count, under the ceiling sitting's config word,
         at or above the seat's witnessed ceiling. "At or above, more unknown"; never a measured maximum."""
-        top = self._ceiling
+        return self._clipped_for(0, counts, word, answered=answered)
+
+    def _clipped_for(
+        self, channel: int, counts: Optional[int], word: Optional[int], *, answered: bool
+    ) -> bool:
+        top = self.ceiling_sitting_for(channel)
         if top is None or not answered or counts is None or word != top.config_word:
             return False
         return counts >= top.ceiling
@@ -294,6 +580,26 @@ def _channel0_fault(raw: Optional[Mapping[str, Any]]) -> Optional[ResidualReason
         return ResidualReason.INVALID_READING
     if is_non_number(fsr[0]):
         return ResidualReason.INVALID_READING  # R154: +/-inf is not a reading
+    return None
+
+
+def _channel_fault(raw: Optional[Mapping[str, Any]], channel: int) -> Optional[ResidualReason]:
+    """Per-channel fault classification without letting a fault on one pad blank another."""
+    if not raw:
+        return ResidualReason.INVALID_READING
+    errs = raw.get("fsr_errors")
+    if isinstance(errs, (list, tuple)) and channel < len(errs) and errs[channel]:
+        return ResidualReason.READ_ERROR
+    inv = raw.get("fsr_invalid_channels")
+    if isinstance(inv, (list, tuple)) and channel < len(inv) and inv[channel]:
+        return ResidualReason.INVALID_READING
+    if channel == 0 and raw.get("fsr_invalid"):
+        return ResidualReason.INVALID_READING
+    fsr = raw.get("fsr")
+    if not isinstance(fsr, (list, tuple)) or channel >= len(fsr) or fsr_to_unit(fsr[channel]) is None:
+        return ResidualReason.INVALID_READING
+    if is_non_number(fsr[channel]):
+        return ResidualReason.INVALID_READING
     return None
 
 
@@ -334,6 +640,51 @@ def _feel_from_raw(raw: Mapping[str, Any], *, threshold: float = 0.0) -> List[An
             confidence=felt,
         )
     ]
+
+
+def _feel_from_raw_multi(
+    *,
+    fasts: Sequence[float],
+    glows: Sequence[float],
+    whys: Sequence[Optional[ResidualReason]],
+    sites: Sequence[str],
+    ts: float,
+    threshold: float = 0.0,
+) -> List[Any]:
+    """Per-seat Sensation list from a multi-channel poll. Channel 0 preserves sternum phrasing."""
+    try:
+        from ..abstraction.schema import Sensation, SensationCategory, TemporalQuality
+    except Exception:
+        return []
+    out: List[Any] = []
+    for ch, site in enumerate(sites):
+        fast = fasts[ch] if whys[ch] is None else 0.0
+        glow = glows[ch]
+        felt = max(fast, glow)
+        if felt <= threshold:
+            continue
+        lingering = fast <= threshold < felt
+        label = _SITE_LABELS.get(site, site.replace("_", " "))
+        desc = (
+            f"Afterglow at {label} ({felt:.2f})."
+            if lingering
+            else f"Pressure at {label} ({felt:.2f})."
+        )
+        out.append(
+            Sensation(
+                description=desc,
+                zone=site,
+                intensity=felt,
+                category=SensationCategory.CONTACT_PRESSURE,
+                temporal_quality=(
+                    TemporalQuality.LINGERING if lingering else TemporalQuality.SUSTAINED
+                ),
+                source_features=[f"fsr.{ch}"],
+                ts=ts,
+                confidence=felt,
+            )
+        )
+    return out
 
 
 def physical_seat_active(kernel: Any) -> bool:

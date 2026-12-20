@@ -304,16 +304,17 @@ def create_app(
             if hasattr(kernel, "get_last_sensations"):
                 physical = list(kernel.get_last_sensations() or [])
             virtual = list(last_out.sensations or [])
+            feel_cap = max(3, len(physical))
             merged = merge_feel_cache(
                 physical,
                 virtual,
-                max_count=3,
+                max_count=feel_cap,
                 physical_seat=physical_seat_active(kernel),
             )
             if hasattr(kernel, "set_last_sensations"):
-                kernel.set_last_sensations(merged, max_count=3)
+                kernel.set_last_sensations(merged, max_count=feel_cap)
             else:
-                kernel._last_sensations = merged[:3]
+                kernel._last_sensations = merged[:feel_cap]
             if hasattr(kernel, "set_last_abstraction"):
                 kernel.set_last_abstraction(last_out)
             _feed_cortex(last_out)
@@ -521,7 +522,8 @@ def create_app(
             out = getattr(kernel, "get_last_abstraction", lambda: None)()
         if out is None:
             out = getattr(kernel, "get_last_abstraction", lambda: None)()
-        sensations = _feel_cache_dicts(3)
+        _n_cached = len(kernel.get_last_sensations()) if hasattr(kernel, "get_last_sensations") else 0
+        sensations = _feel_cache_dicts(max(3, _n_cached))
         summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
         summary["detail_level"] = dl.value
         resp = StateResponse(**state)
@@ -551,7 +553,8 @@ def create_app(
             out = getattr(kernel, "get_last_abstraction", lambda: None)()
         if out is None:
             out = getattr(kernel, "get_last_abstraction", lambda: None)()
-        sensations = _feel_cache_dicts(3)
+        _n_cached = len(kernel.get_last_sensations()) if hasattr(kernel, "get_last_sensations") else 0
+        sensations = _feel_cache_dicts(max(3, _n_cached))
         summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
         summary["detail_level"] = dl.value
         return SensationsResponse(detail_level=dl.value, sensations=sensations, state_summary=summary)

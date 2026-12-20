@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol, Set
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set
 
 import yaml
 
@@ -33,6 +33,48 @@ class FakeDeviceEnumerator:
 
     def enumerate(self) -> List[str]:
         return list(self.present)
+
+
+class ADS1115ChannelEnumerator:
+    """Live I2C presence check for ADS1115 channels (lazy smbus2).
+
+    Reads the 2-byte config register (0x01) without altering chip state to verify
+    the chip ACKs on `bus_id` at `address`, then reports the configured channel
+    device ids (e.g. `i2c1:0x48:ain0..ain3`). Returns [] cleanly when smbus2 or
+    the chip is absent.
+    """
+
+    def __init__(
+        self,
+        bus_id: int = 1,
+        address: int = 0x48,
+        channels: Sequence[int] = (0, 1, 2, 3),
+    ) -> None:
+        self.bus_id = int(bus_id)
+        self.address = int(address)
+        self.channels = tuple(int(c) for c in channels)
+
+    def enumerate(self) -> List[str]:
+        try:
+            from smbus2 import SMBus  # type: ignore
+        except Exception:
+            return []
+        smbus = None
+        try:
+            smbus = SMBus(self.bus_id)
+            smbus.read_i2c_block_data(self.address, 0x01, 2)
+            return [
+                f"i2c{self.bus_id}:0x{self.address:02x}:ain{ch}"
+                for ch in self.channels
+            ]
+        except Exception:
+            return []
+        finally:
+            if smbus is not None:
+                try:
+                    smbus.close()
+                except Exception:
+                    pass
 
 
 class FixturePadBus:
@@ -158,6 +200,7 @@ class AfferentBus:
         self._reserved: Dict[str, str] = {}  # device_id -> body_site
         self._disp: Dict[str, str] = {}  # device_id -> last disposition
         self.fixture_units: Dict[str, float] = {}
+        self._live_readers: Dict[str, Any] = {}  # stub_id -> live/injected HardwareSensorReader
         self._reload_map()
 
     def _reload_map(self) -> None:
@@ -274,21 +317,49 @@ class AfferentBus:
                 return True
         return False
 
-    def wrap_reader(self, stub_id: str = "hardware_pad") -> Optional[FixturePadBus]:
-        """PR1 wrap: existing seat backend when map-owned device is present. Never Sensation."""
+    def bind_live_reader(self, stub_id: str, reader: Any) -> None:
+        """Register (or clear with None) a live/injected HardwareSensorReader for stub_id.
+
+        When mapped, human/hi-approved touch devices for `stub_id` are present,
+        `wrap_reader(stub_id)` returns this reader instead of `FixturePadBus`.
+        """
+        key = str(stub_id or "hardware_pad")
+        if reader is None:
+            self._live_readers.pop(key, None)
+        else:
+            self._live_readers[key] = reader
+
+    def reserved_device_ids(
+        self, stub_id: str = "hardware_pad", organ_class: str = "touch"
+    ) -> List[str]:
+        """Currently present, reserved, human/hi-approved device_ids for stub_id."""
         want = str(stub_id or "hardware_pad")
-        for did, site in self._reserved.items():
+        cls = str(organ_class or "touch")
+        found: List[str] = []
+        for did in sorted(self._reserved.keys()):
+            if did not in self._seen:
+                continue
             ent = self.entry_for(did)
             if ent is None:
                 continue
             if (ent.stub_id or "") != want:
                 continue
-            if (ent.organ_class or "") != "touch":
+            if (ent.organ_class or "") != cls:
                 continue
             if (ent.approved_by or "") not in ("human", "hi"):
                 continue
-            if did not in self._seen:
-                continue
-            unit = float(self.fixture_units.get(did, 0.0))
-            return FixturePadBus(did, self.enumerator, unit=unit)
-        return None
+            found.append(did)
+        return found
+
+    def wrap_reader(self, stub_id: str = "hardware_pad") -> Optional[Any]:
+        """PR1 wrap: existing seat backend when map-owned device is present. Never Sensation."""
+        want = str(stub_id or "hardware_pad")
+        present = self.reserved_device_ids(stub_id=want, organ_class="touch")
+        if not present:
+            return None
+        live = self._live_readers.get(want)
+        if live is not None:
+            return live
+        did = present[0]
+        unit = float(self.fixture_units.get(did, 0.0))
+        return FixturePadBus(did, self.enumerator, unit=unit)

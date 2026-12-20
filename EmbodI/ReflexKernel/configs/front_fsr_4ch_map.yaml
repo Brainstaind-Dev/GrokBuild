@@ -1,0 +1,35 @@
+# Human-approved 4-channel front-torso FSR organ map (ADS1115 #1, i2c1:0x48).
+# Verified 4-for-4 with zero crosstalk on 2026-12-20 (±4.096 V PGA, 128 SPS).
+version: 1
+entries:
+  - device_id: "i2c1:0x48:ain0"
+    organ_class: touch
+    stub_id: hardware_pad
+    body_site: torso_front
+    approved_by: human
+    approved_at: "2026-12-20"
+    notes: "Pad 1 — upper center / sternum (ADS1115 #1 AIN0, config 0xC383)"
+
+  - device_id: "i2c1:0x48:ain1"
+    organ_class: touch
+    stub_id: hardware_pad
+    body_site: torso_lower_front
+    approved_by: human
+    approved_at: "2026-12-20"
+    notes: "Pad 2 — lower center / below sternum (ADS1115 #1 AIN1, config 0xD383)"
+
+  - device_id: "i2c1:0x48:ain2"
+    organ_class: touch
+    stub_id: hardware_pad
+    body_site: torso_left_flank
+    approved_by: human
+    approved_at: "2026-12-20"
+    notes: "Pad 3 — Embodi's left flank (ADS1115 #1 AIN2, config 0xE383)"
+
+  - device_id: "i2c1:0x48:ain3"
+    organ_class: touch
+    stub_id: hardware_pad
+    body_site: torso_right_flank
+    approved_by: human
+    approved_at: "2026-12-20"
+    notes: "Pad 4 — Embodi's right flank (ADS1115 #1 AIN3, config 0xF383)"
