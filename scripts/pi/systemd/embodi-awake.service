@@ -1,0 +1,41 @@
+# embodi-awake.service - Embodi awake-and-awaiting boot note (diagnostics lane)
+#
+# SHIPPED, NOT INSTALLED. This file lives in the GrokBuild repo only.
+# Pulling the repo does not copy, enable or start it; there is no install
+# hook. Installing + enabling is a separate, named Tender step on Bob's word
+# (see scripts/pi/systemd/README.md). Re-enable is Human only.
+#
+# Off switch:  sudo systemctl disable --now embodi-awake.service
+#
+# Posture (Crosstalk 2026-10-07 brief): fail-and-stop. Restart=no, no
+# watchdog, no StartLimit retry dance, no self-heal. Network is not a start
+# condition (no network-online.target ordering or wants). The script never
+# runs git, never probes I2C (presence is a file check), never writes the
+# map, never binds. Saddle, HI and the feel tap stay off.
+
+[Unit]
+Description=Embodi awake-and-awaiting boot note (diagnostics; Saddle/HI/feel tap off)
+Documentation=file:/home/roguequark/GrokBuild/scripts/pi/systemd/README.md
+After=local-fs.target systemd-udevd.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=no
+TimeoutStartSec=180
+Environment=EMBODI_AWAKE_TRAIL=/var/lib/embodi/awake/boot_trail.jsonl
+Environment=EMBODI_AWAKE_PING=off
+EnvironmentFile=-/etc/embodi/awake.env
+ExecStart=/usr/bin/python3 /home/roguequark/GrokBuild/scripts/pi/embodi_awake.py boot
+StateDirectory=embodi/awake
+StateDirectoryMode=0755
+# No sockets except AF_UNIX (systemctl talks to PID 1 over a unix socket).
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

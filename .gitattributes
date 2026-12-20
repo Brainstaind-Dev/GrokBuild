@@ -1,3 +1,4 @@
 # Shell scripts must stay LF for Linux/Raspberry Pi
 *.sh text eol=lf
 scripts/pi/* text eol=lf
+scripts/pi/systemd/* text eol=lf
