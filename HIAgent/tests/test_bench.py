@@ -315,8 +315,14 @@ class FakeReader:
         self.calls: List[str] = []
         self.pressed = True
 
+    snapshot = False  # legacy Saddle by default: afferent snapshot -> 404
+
     def get(self, path: str, query: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         self.calls.append(path)
+        if path == "/api/v1/afferent/snapshot":
+            import urllib.error
+
+            raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)  # type: ignore[arg-type]
         if path == "/health":
             return {"status": "ok"}
         if path == "/api/v1/sensations":
@@ -406,7 +412,7 @@ def test_telemetry_read_only_snapshot(bench):
     assert seats["torso_left_flank"]["in_sensations"] is True
     assert seats["torso_front"]["in_sensations"] is False
     assert j["feel"]["feel_line"] == "feel: torso_left_flank=0.72"
-    assert set(reader.calls) <= {"/health", "/api/v1/sensations", "/api/v1/experience"}
+    assert set(reader.calls) <= {"/health", "/api/v1/sensations", "/api/v1/experience", "/api/v1/afferent/snapshot"}
 
 
 def test_stream_sse_framing(bench):
@@ -573,3 +579,145 @@ def test_cli_existing_commands_unchanged():
 
     a = _build_parser().parse_args(["once", "hello"])
     assert a.command == "once" and a.message == "hello" and a.backend == "embedded"
+
+
+# ---------------------------------------------------------------------------
+# Afferent snapshot primary path
+# ---------------------------------------------------------------------------
+class SnapshotReader(FakeReader):
+    """Saddle that serves GET /api/v1/afferent/snapshot with real per-seat fields."""
+
+    def get(self, path: str, query: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        if path != "/api/v1/afferent/snapshot":
+            return super().get(path, query)
+        self.calls.append(path)
+        pressed = self.pressed
+        seats = []
+        for ch, name in enumerate(["torso_front", "torso_lower_front", "torso_left_flank", "torso_right_flank"]):
+            hit = pressed and ch == 2
+            seats.append({
+                "seat": name,
+                "channel": ch,
+                "device_id": f"i2c1:0x48:ain{ch}",
+                "raw": 23874 if hit else -8,
+                "force": 0.7287 if hit else 0.0,
+                "intensity": 0.7287 if hit else None,
+                "residual": "PRESENT" if hit else "QUIET",
+                "reason": None,
+                "rest_status": "WITNESSED",
+                "clipped": bool(hit),
+                "afterglow": 0.7287 if hit else None,
+                "in_sensations": bool(hit),
+                "lingering": False,
+            })
+        return {
+            "ok": True,
+            "ts": "2026-12-21T12:00:00+00:00",
+            "tick": 42,
+            "seats": seats,
+            "sensations": [],
+            "feel": {"source": "sensory_cortex", "feel_line": "feel: torso_left_flank=0.73", "zones": {"torso_left_flank": 0.7287}, "salient": [{"zone": "torso_left_flank", "intensity": 0.7287}] if pressed else []},
+        }
+
+
+def test_poller_prefers_afferent_snapshot_single_get():
+    reader = SnapshotReader()
+    poller = TelemetryPoller(reader, None, poll_hz=4.5)
+    snap = poller.sample_once()
+    assert reader.calls == ["/api/v1/afferent/snapshot"]
+    assert snap["telemetry_source"] == "afferent_snapshot"
+    seats = {s["seat"]: s for s in snap["seats"]}
+    a2 = seats["torso_left_flank"]
+    assert a2["raw_counts"] == 23874
+    assert a2["state"] == "PRESENT"
+    assert a2["rest_status"] == "WITNESSED"
+    assert a2["clipped"] is True
+    assert a2["device_id"] == "i2c1:0x48:ain2"
+    assert seats["torso_front"]["state"] == "QUIET"
+    assert seats["torso_front"]["raw_counts"] == -8
+
+
+def test_poller_falls_back_on_404_and_remembers():
+    reader = FakeReader()
+    poller = TelemetryPoller(reader, None, poll_hz=4.5)
+    snap = poller.sample_once()
+    assert snap["telemetry_source"] == "sensations+experience"
+    assert reader.calls == ["/api/v1/afferent/snapshot", "/api/v1/sensations", "/api/v1/experience"]
+    reader.calls.clear()
+    poller.sample_once()
+    assert reader.calls == ["/api/v1/sensations", "/api/v1/experience"]
+
+
+def test_poller_does_not_fall_back_on_403():
+    import urllib.error
+
+    class Forbidden(SnapshotReader):
+        def get(self, path, query=None):
+            if path == "/api/v1/afferent/snapshot":
+                self.calls.append(path)
+                raise urllib.error.HTTPError(path, 403, "Forbidden", {}, None)  # type: ignore[arg-type]
+            return super().get(path, query)
+
+    reader = Forbidden()
+    poller = TelemetryPoller(reader, None, poll_hz=4.5)
+    snap = poller.sample_once()
+    assert snap["saddle_reachable"] is False
+    assert snap["saddle_error"] == "HTTP 403"
+    assert reader.calls == ["/api/v1/afferent/snapshot"]
+
+
+def test_snapshot_fields_reach_sse_jsonl_and_digest(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    reader = SnapshotReader()
+    rec = BenchSessionRecorder(tmp_path)
+    rec.session_start(backend="saddle", model="fake")
+    app = create_bench_app(FakeAgent(), saddle_url=reader.base_url, recorder=rec, reader=reader, start_poller=False)
+    app.state.poller.sample_once()
+    with TestClient(app) as client:
+        tel = client.get("/bench/telemetry").json()
+        assert tel["telemetry_source"] == "afferent_snapshot"
+        with client.stream("GET", "/bench/stream") as r:
+            buf = ""
+            for chunk in r.iter_text():
+                buf += chunk
+                if "data: " in buf and "\n\n" in buf.split("data: ", 1)[1]:
+                    break
+        data_line = next(line for line in buf.splitlines() if line.startswith("data: "))
+        sse = json.loads(data_line[len("data: "):])
+        a2 = {s["seat"]: s for s in sse["seats"]}["torso_left_flank"]
+        assert (a2["raw_counts"], a2["state"], a2["rest_status"], a2["clipped"]) == (23874, "PRESENT", "WITNESSED", True)
+        client.post("/bench/marker", json={"note": "press A2"})
+        # release -> QUIET, raw back to rest
+        reader.pressed = False
+        assert app.state.poller.sample_once()["log_reason"] == "change"
+    rec.close()
+    rows = _read_jsonl(rec.path)
+    samples = [x for x in rows if x["t"] == "signal_sample"]
+    first = {s["seat"]: s for s in samples[0]["seats"]}["torso_left_flank"]
+    assert (first["raw_counts"], first["state"], first["rest_status"], first["clipped"]) == (23874, "PRESENT", "WITNESSED", True)
+    last = {s["seat"]: s for s in samples[-1]["seats"]}["torso_left_flank"]
+    assert (last["raw_counts"], last["state"], last["clipped"]) == (-8, "QUIET", False)
+    marker = next(x for x in rows if x["t"] == "bench_marker")
+    assert {s["seat"]: s for s in marker["snapshot"]["seats"]}["torso_left_flank"]["raw_counts"] == 23874
+    md = render_markdown(load_records(rec.path), source=str(rec.path))
+    assert "| Seat | Ch | Delivered samples | PRESENT samples | Rest status |" in md
+    assert "| torso_left_flank | A2 | 1/2 | 1 | WITNESSED |" in md
+    assert "23874" in md
+    assert "clipped" in md
+
+
+def test_recorder_logs_raw_change_with_same_intensity(tmp_path):
+    rec = BenchSessionRecorder(tmp_path, heartbeat_sec=100.0)
+    base = _seat("torso_right_flank", 3, 0.0, delivered=False, raw_counts=4500, state="QUIET")
+    assert rec.observe_signal(_snap([base]), now_mono=0.0) == "start"
+    drift = _seat("torso_right_flank", 3, 0.0, delivered=False, raw_counts=5200, state="QUIET")
+    assert rec.observe_signal(_snap([drift]), now_mono=0.2) == "change"
+    rec.close()
+
+
+def test_ui_renders_residual_fields():
+    html = (Path(__file__).resolve().parents[1] / "bench" / "index.html").read_text(encoding="utf-8")
+    for needle in ("s.raw_counts", "s.state", "s.rest_status", "s.clipped"):
+        assert needle in html

@@ -81,6 +81,8 @@ def channel_summaries(samples: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         peak_raw: Optional[int] = None
         clip_samples = 0
         afterglow_samples = 0
+        present_samples = 0
+        rest_statuses: List[str] = []
         channel = None
         last_ts = None
         for smp in samples:
@@ -104,6 +106,11 @@ def channel_summaries(samples: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     peak_raw = raw if peak_raw is None else max(peak_raw, raw)
                 if seat.get("clipped") is True:
                     clip_samples += 1
+                if seat.get("state") == "PRESENT":
+                    present_samples += 1
+                rs = seat.get("rest_status")
+                if rs and str(rs) not in rest_statuses:
+                    rest_statuses.append(str(rs))
             delivered_flags.append(delivered)
             if delivered and cur is None:
                 cur = {"start": ts, "end": ts, "peak": seat.get("intensity") if seat else None, "samples": 1}
@@ -132,6 +139,8 @@ def channel_summaries(samples: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "peak_intensity": peak_intensity,
                 "peak_raw": peak_raw,
                 "clip_samples": clip_samples,
+                "present_samples": present_samples,
+                "rest_statuses": rest_statuses,
                 "afterglow_samples": afterglow_samples,
                 "baseline_never_quiet": always_delivered,
             }
@@ -198,8 +207,8 @@ def render_markdown(records: List[Dict[str, Any]], source: str = "") -> str:
     if not chans:
         L.append("_No signal samples recorded._")
     else:
-        L.append("| Seat | Ch | Delivered samples | Press intervals | Peak intensity | Peak raw | Clipped samples | Afterglow samples | Flags |")
-        L.append("|---|---|---|---|---|---|---|---|---|")
+        L.append("| Seat | Ch | Delivered samples | PRESENT samples | Rest status | Press intervals | Peak intensity | Peak raw | Clipped samples | Afterglow samples | Flags |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|---|")
         for c in chans:
             flags = []
             if c["baseline_never_quiet"]:
@@ -208,7 +217,8 @@ def render_markdown(records: List[Dict[str, Any]], source: str = "") -> str:
                 flags.append("clipped")
             L.append(
                 f"| {c['seat']} | {'A' + str(c['channel']) if c['channel'] is not None else 'n/a'} | "
-                f"{c['delivered_samples']}/{c['samples']} | {len(c['intervals'])} | "
+                f"{c['delivered_samples']}/{c['samples']} | {c['present_samples']} | "
+                f"{', '.join(c['rest_statuses']) or 'n/a'} | {len(c['intervals'])} | "
                 f"{_num(c['peak_intensity'])} | {c['peak_raw'] if c['peak_raw'] is not None else 'n/a'} | "
                 f"{c['clip_samples']} | {c['afterglow_samples']} | {'; '.join(flags) or '—'} |"
             )
@@ -225,8 +235,8 @@ def render_markdown(records: List[Dict[str, Any]], source: str = "") -> str:
                 )
             L.append("")
     L.append(
-        "_Raw counts, residual PRESENT/QUIET, rest_status and clipped appear only if Saddle's HTTP "
-        "responses carry them; otherwise they show as n/a._"
+        "_Raw counts, residual PRESENT/QUIET, rest_status and clipped come from Saddle's read-only "
+        "afferent snapshot; with an older Saddle (fallback to sensations + experience) they show as n/a._"
     )
     L.append("")
 

@@ -26,6 +26,7 @@ Or via the scripts/server.py CLI.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import time
 from collections import defaultdict, deque
@@ -67,6 +68,7 @@ try:
         FastAPI,
         Header,
         HTTPException,
+        Request,
         WebSocket,
         WebSocketDisconnect,
         status,
@@ -610,6 +612,139 @@ def create_app(
                 "source": "fallback_no_cortex",
             },
             "source": "fallback",
+        }
+
+    # ------------------------------------------------------------------
+    # Read-only afferent snapshot (bench telemetry)
+    # ------------------------------------------------------------------
+    _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient", "::ffff:127.0.0.1"}
+
+    def _enum_value(v: Any) -> Any:
+        return getattr(v, "value", v)
+
+    def _cached_sensation_dicts() -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        if hasattr(kernel, "get_last_sensations"):
+            for s in list(kernel.get_last_sensations() or []):
+                if hasattr(s, "to_dict"):
+                    out.append(s.to_dict())
+                elif isinstance(s, dict):
+                    out.append(dict(s))
+        return out
+
+    @app.get("/api/v1/afferent/snapshot", tags=["Control"])
+    async def afferent_snapshot_endpoint(
+        request: Request,
+        _: str = Depends(require_auth),
+    ) -> Dict[str, Any]:
+        """Read-only bench telemetry: cached per-seat afferent readings + cached feel.
+
+        Localhost-only. Exempt from the per-key rate limit so a ~4.5 Hz bench
+        poll never returns 429 and never spends the mind's request budget.
+        Never steps the kernel and never drives abstraction: it only reads
+        records the last tick already produced (HardwareSensor.last_records,
+        kernel feel-cache, cached SensoryCortex experience).
+        """
+        client_host = request.client.host if request.client is not None else ""
+        if client_host not in _LOOPBACK_HOSTS:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="afferent snapshot is localhost-only",
+            )
+
+        sensations = _cached_sensation_dicts()
+        by_zone: Dict[str, Dict[str, Any]] = {}
+        for s in sensations:
+            z = s.get("zone")
+            if z and str(z) not in by_zone:
+                by_zone[str(z)] = s
+
+        hs = None
+        try:
+            hs = kernel.perception.get("hardware") if kernel.perception is not None else None
+        except Exception:
+            hs = None
+        records = tuple(getattr(hs, "last_records", ()) or ()) if hs is not None else ()
+        if not records:
+            records = tuple(getattr(kernel, "last_residuals", ()) or ())
+
+        afferent = getattr(kernel, "afferent", None)
+        seats: List[Dict[str, Any]] = []
+        for r in records:
+            site = getattr(r, "site", None)
+            if not site:
+                continue  # unseated padding channel (CHANNEL_ABSENT)
+            ch = getattr(r, "channel", None)
+            device_id = None
+            if afferent is not None and hasattr(afferent, "site_holder"):
+                try:
+                    device_id = afferent.site_holder(str(site))
+                except Exception:
+                    device_id = None
+            state = _enum_value(getattr(r, "state", None))
+            reason = _enum_value(getattr(r, "reason", None))
+            glow = getattr(r, "afterglow", None)
+            sens = by_zone.get(str(site))
+            tq = str(_enum_value((sens or {}).get("temporal_quality")) or "").lower()
+            seats.append(
+                {
+                    "seat": str(site),
+                    "channel": ch,
+                    "device_id": device_id,
+                    "raw": getattr(r, "raw_counts", None),
+                    "force": getattr(r, "force", None),
+                    "intensity": (sens or {}).get("intensity"),
+                    "residual": state,
+                    "reason": reason,
+                    "rest_status": _enum_value(getattr(r, "rest_status", None)),
+                    "rest_departure": getattr(r, "rest_departure", None),
+                    "clipped": bool(getattr(r, "clipped", False)),
+                    "afterglow": glow,
+                    "in_sensations": sens is not None,
+                    "lingering": tq == "lingering" or (state == "QUIET" and glow is not None),
+                    "temporal_quality": tq or None,
+                    "description": (sens or {}).get("description"),
+                }
+            )
+
+        holder = getattr(app.state, "cortex_holder", None) or {}
+        exp = holder.get("last_experience")
+        exp = exp if isinstance(exp, dict) else {}
+        ap = exp.get("activation_pattern") if isinstance(exp.get("activation_pattern"), dict) else {}
+        meta = ap.get("meta") if isinstance(ap.get("meta"), dict) else {}
+        core = exp.get("affective_core") if isinstance(exp.get("affective_core"), dict) else {}
+        salience = ap.get("salience") if isinstance(ap.get("salience"), dict) else {}
+        feel = {
+            "source": "sensory_cortex" if exp else None,
+            "feel_line": meta.get("feel_line"),
+            "source_path": ap.get("source_path"),
+            "zones": ap.get("zones") if isinstance(ap.get("zones"), dict) else {},
+            "arousal": core.get("arousal"),
+            "valence": core.get("valence"),
+            "mood": core.get("overall_mood"),
+            "dominant": salience.get("dominant_zone"),
+            "delta_from_last": exp.get("delta_from_last"),
+            "reflex_activity": exp.get("reflex_activity"),
+            "salient": [
+                {
+                    "zone": s.get("zone"),
+                    "intensity": s.get("intensity"),
+                    "temporal_quality": str(_enum_value(s.get("temporal_quality")) or "").lower(),
+                    "description": s.get("description"),
+                }
+                for s in (exp.get("salient_sensations") or [])
+                if isinstance(s, dict)
+            ],
+            "cached": bool(exp),
+        }
+        return {
+            "ok": True,
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "tick": kernel.state.tick if hasattr(kernel, "state") else None,
+            "hardware_present": hs is not None,
+            "seats": seats,
+            "sensations": sensations,
+            "feel": feel,
         }
 
     @app.get("/api/v1/cortex/status", tags=["Cortex"])
