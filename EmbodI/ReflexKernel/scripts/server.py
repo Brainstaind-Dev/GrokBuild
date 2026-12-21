@@ -17,6 +17,9 @@ Usage examples:
         --port 8000 \
         --api-key "my-secret-key-for-grok"
 
+    # Background body tick (default 5 Hz; --tick-hz 0 or SADDLE_TICK_HZ=0 disables):
+    #   python -m scripts.server --config configs/front_fsr_4ch_live.yaml --tick-hz 5
+    #
     # With a specific API key from environment (recommended)
     REFLEXKERNEL_API_KEY=prod-key python -m scripts.server --config my_body.yaml
 
@@ -78,6 +81,15 @@ def main() -> None:
         help="Uvicorn log level",
     )
     parser.add_argument(
+        "--tick-hz",
+        type=float,
+        default=None,
+        help=(
+            "Background body tick rate in Hz so the body keeps sensing without a client request. "
+            "Default 5.0 (or env SADDLE_TICK_HZ); 0 disables. create_app() itself defaults to off."
+        ),
+    )
+    parser.add_argument(
         "--no-kernel-start",
         action="store_true",
         help="Do not auto-start the kernel (advanced)",
@@ -104,6 +116,14 @@ def main() -> None:
 
     # Force enable the server for this run
     server_cfg.enabled = True
+
+    from reflexkernel.interface.server import resolve_tick_hz
+
+    try:
+        tick_hz = resolve_tick_hz(args.tick_hz)
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(f"Background tick: {tick_hz} Hz" if tick_hz else "Background tick: off")
 
     print(f"Server will listen on http://{server_cfg.host}:{server_cfg.port}")
     print(f"API key in use: {server_cfg.api_key}  (change this for anything beyond local dev!)")
@@ -136,6 +156,7 @@ def main() -> None:
                     host=server_cfg.host,
                     port=server_cfg.port,
                     log_level=args.log_level,
+                    tick_hz=tick_hz,
                 )
             except Exception as e:
                 print(f"[SERVER THREAD ERROR] {e}")
@@ -164,6 +185,7 @@ def main() -> None:
                 host=server_cfg.host,
                 port=server_cfg.port,
                 log_level=args.log_level,
+                tick_hz=tick_hz,
             )
         except KeyboardInterrupt:
             print("\nServer stopped by user.")

@@ -15,6 +15,9 @@ ADS1115 counts, residual PRESENT/QUIET, rest_status and clipped live in
 `kernel.last_residuals` and are not on any Saddle HTTP response, so the bench
 shows them only if a future Saddle response carries them (fields are passed
 through when present, shown as "n/a" otherwise).
+With Saddle's background tick running (standalone `scripts.server`, default 5 Hz;
+`--tick-hz 0` disables), the snapshot tracks pad presses continuously even when
+no client calls feel().
 """
 
 
