@@ -126,7 +126,9 @@
         '<span>feel zone ' + fmt(s.feel_zone, 3) + '</span>' +
         '<span>' + (s.in_feel ? "in feel()" : "not in feel()") + '</span>' +
         (s.raw_counts !== undefined ? '<span>raw ' + fmt(s.raw_counts, 0) + '</span>' : '') +
-        (s.state !== undefined ? '<span>' + esc(s.state) + '</span>' : '') +
+        (s.state !== undefined && s.state !== null ? '<span class="tag' + (s.state === "PRESENT" ? " p" : "") + '">' + esc(s.state) + '</span>' : '') +
+        (s.reason ? '<span>' + esc(s.reason) + '</span>' : '') +
+        (s.force !== undefined && s.force !== null ? '<span>force ' + fmt(s.force, 3) + '</span>' : '') +
         (s.rest_status !== undefined ? '<span>rest ' + esc(s.rest_status) + '</span>' : '') +
         (s.clipped !== undefined ? '<span>' + (s.clipped ? "clipped" : "unclipped") + '</span>' : '') +
         '</div>' +
@@ -135,6 +137,7 @@
     });
     box.innerHTML = html || '<div class="meta">no seats yet</div>';
     var other = snap.other_sensations || [];
+    if (snap.telemetry_source) $("stream").title = "source: " + snap.telemetry_source;
     $("other").textContent = other.length ? "other sensations: " + other.map(function (o) { return o.zone + " " + fmt(o.intensity, 2); }).join(", ") : "";
     var f = snap.feel || {};
     var lines = [];

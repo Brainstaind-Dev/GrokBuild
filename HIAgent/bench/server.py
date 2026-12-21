@@ -200,6 +200,84 @@ def build_snapshot(
     return {"seats": seats, "other_sensations": other, "feel": feel}
 
 
+def build_snapshot_from_afferent(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Map Saddle's read-only GET /api/v1/afferent/snapshot into bench seat rows."""
+    payload = payload or {}
+    seats: List[Dict[str, Any]] = []
+    seat_names = set()
+    for s in payload.get("seats") or []:
+        if not isinstance(s, dict) or not s.get("seat"):
+            continue
+        row = {
+            "seat": str(s.get("seat")),
+            "channel": s.get("channel"),
+            "device_id": s.get("device_id"),
+            "raw_counts": s.get("raw"),
+            "force": s.get("force"),
+            "intensity": s.get("intensity"),
+            "state": s.get("residual"),
+            "residual": s.get("residual"),
+            "reason": s.get("reason"),
+            "rest_status": s.get("rest_status"),
+            "rest_departure": s.get("rest_departure"),
+            "clipped": bool(s.get("clipped")),
+            "afterglow": s.get("afterglow"),
+            "in_sensations": bool(s.get("in_sensations")),
+            "lingering": bool(s.get("lingering")),
+            "temporal_quality": s.get("temporal_quality"),
+            "description": s.get("description"),
+        }
+        seats.append(row)
+        seat_names.add(row["seat"])
+    feel_in = payload.get("feel") if isinstance(payload.get("feel"), dict) else {}
+    zones = feel_in.get("zones") if isinstance(feel_in.get("zones"), dict) else {}
+    salient = [x for x in (feel_in.get("salient") or []) if isinstance(x, dict)]
+    feel_zones = {str(x.get("zone")) for x in salient if x.get("zone")}
+    for row in seats:
+        row["feel_zone"] = zones.get(row["seat"])
+        row["in_feel"] = row["seat"] in feel_zones
+    seats.sort(key=lambda r: (r.get("channel") is None, r.get("channel") or 0, r["seat"]))
+    other = [
+        {
+            "zone": s.get("zone"),
+            "intensity": s.get("intensity"),
+            "description": s.get("description"),
+            "category": s.get("category"),
+        }
+        for s in (payload.get("sensations") or [])
+        if isinstance(s, dict) and s.get("zone") and str(s.get("zone")) not in seat_names
+    ]
+    feel = {
+        "source": feel_in.get("source"),
+        "feel_line": feel_in.get("feel_line"),
+        "source_path": feel_in.get("source_path"),
+        "zones": zones,
+        "mood": feel_in.get("mood"),
+        "arousal": feel_in.get("arousal"),
+        "valence": feel_in.get("valence"),
+        "dominant": feel_in.get("dominant"),
+        "delta_from_last": feel_in.get("delta_from_last"),
+        "reflex_activity": feel_in.get("reflex_activity"),
+        "salient": [
+            {
+                "zone": x.get("zone"),
+                "intensity": x.get("intensity"),
+                "temporal_quality": x.get("temporal_quality"),
+                "description": x.get("description"),
+            }
+            for x in salient
+        ],
+        "cached": feel_in.get("cached"),
+    }
+    return {
+        "seats": seats,
+        "other_sensations": other,
+        "feel": feel,
+        "saddle_tick": payload.get("tick"),
+        "telemetry_source": "afferent_snapshot",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Telemetry poller (one background thread; shared by all SSE clients)
 # ---------------------------------------------------------------------------
@@ -224,13 +302,29 @@ class TelemetryPoller:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._snapshot_missing = False
+
+    def _read_snapshot(self) -> Dict[str, Any]:
+        """Primary: one GET /api/v1/afferent/snapshot. Fallback on 404: sensations + experience."""
+        if not self._snapshot_missing:
+            try:
+                payload = self.reader.get("/api/v1/afferent/snapshot")
+                return build_snapshot_from_afferent(payload)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                # Older Saddle without the snapshot endpoint: use the legacy pair.
+                self._snapshot_missing = True
+        sens = self.reader.get("/api/v1/sensations")
+        exp = self.reader.get("/api/v1/experience", {"force": "false"})
+        snap = build_snapshot(sens, exp)
+        snap["telemetry_source"] = "sensations+experience"
+        return snap
 
     def sample_once(self) -> Dict[str, Any]:
         snap: Dict[str, Any]
         try:
-            sens = self.reader.get("/api/v1/sensations")
-            exp = self.reader.get("/api/v1/experience", {"force": "false"})
-            snap = build_snapshot(sens, exp)
+            snap = self._read_snapshot()
             snap["saddle_reachable"] = True
             snap["saddle_error"] = None
         except urllib.error.HTTPError as exc:

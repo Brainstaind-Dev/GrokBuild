@@ -47,6 +47,8 @@ def _seat_signature(seat: Dict[str, Any]) -> Tuple[Any, ...]:
         bool(seat.get("lingering")),
         seat.get("clipped"),
         seat.get("state"),
+        seat.get("raw_counts"),
+        seat.get("rest_status"),
         None if inten is None else float(inten),
     )
 
@@ -166,10 +168,10 @@ class BenchSessionRecorder:
             if a is None or b is None:
                 changed.append(name)
                 continue
-            if a[:5] != b[:5]:
+            if a[:-1] != b[:-1]:
                 changed.append(name)
                 continue
-            fa, fb = a[5], b[5]
+            fa, fb = a[-1], b[-1]
             if (fa is None) != (fb is None):
                 changed.append(name)
             elif (
