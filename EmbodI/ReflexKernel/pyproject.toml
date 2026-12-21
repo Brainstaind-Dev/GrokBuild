@@ -47,6 +47,8 @@ server = [
 ]
 # Official MCP SDK (FastMCP). Pin 1.x — mcp 2.x dropped mcp.server.fastmcp (broke Lab MCP / blmcp).
 mcp = ["mcp>=1.2.0,<2"]
+# Raspberry Pi hardware I2C (ADS1115 via smbus2) — keeps the Pi venv self-contained.
+pi = ["smbus2>=0.4.3"]
 dev = [
   "pytest>=7.4",
   "pytest-asyncio>=0.21",

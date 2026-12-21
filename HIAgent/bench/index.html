@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embodi LAN Bench</title>
+<style>
+  :root { --bg:#0f1216; --panel:#171c22; --line:#2a323c; --fg:#e6ebf0; --dim:#8b98a6; --ok:#3fb950; --hot:#f0883e; --bad:#f85149; --accent:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  .pill { font-size:12px; padding:2px 8px; border-radius:10px; border:1px solid var(--line); color:var(--dim); }
+  .pill.on { color:var(--ok); border-color:var(--ok); }
+  .pill.off { color:var(--bad); border-color:var(--bad); }
+  main { display:grid; grid-template-columns: minmax(280px, 2fr) minmax(320px, 3fr); gap:12px; padding:12px; height: calc(100vh - 52px); }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; height:auto; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; display:flex; flex-direction:column; min-height:0; }
+  h2 { font-size:14px; margin:0 0 8px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
+  .seat { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:8px; }
+  .seat.live { border-color:var(--hot); }
+  .seat .top { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .seat .name { font-weight:600; }
+  .seat .ch { color:var(--dim); font-size:12px; }
+  .bar { height:10px; background:#0b0e11; border-radius:5px; overflow:hidden; margin:6px 0; }
+  .bar > div { height:100%; width:0; background:var(--accent); transition: width .15s linear; }
+  .seat.live .bar > div { background:var(--hot); }
+  .meta { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--dim); }
+  .tag { font-size:11px; padding:1px 6px; border-radius:8px; border:1px solid var(--line); }
+  .tag.p { color:var(--hot); border-color:var(--hot); }
+  .feel { margin-top:6px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size:12px; white-space:pre-wrap; word-break:break-word; background:#0b0e11; padding:8px; border-radius:6px; }
+  #chat { flex:1; overflow-y:auto; min-height:220px; display:flex; flex-direction:column; gap:8px; padding-right:4px; }
+  .msg { max-width:92%; padding:8px 10px; border-radius:10px; white-space:pre-wrap; word-break:break-word; }
+  .msg.bob { align-self:flex-end; background:#1f3a5f; }
+  .msg.mind { align-self:flex-start; background:#232b34; }
+  .msg.marker { align-self:center; background:transparent; border:1px dashed var(--line); color:var(--dim); font-size:13px; }
+  .msg.err { align-self:flex-start; border:1px solid var(--bad); }
+  .msg .who { font-size:11px; color:var(--dim); margin-bottom:2px; }
+  details { margin-top:6px; font-size:12px; }
+  details pre { white-space:pre-wrap; word-break:break-word; background:#0b0e11; padding:6px; border-radius:6px; max-height:260px; overflow:auto; }
+  form { display:flex; gap:6px; margin-top:8px; }
+  input[type=text], input[type=password] { flex:1; min-width:0; background:#0b0e11; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:10px; font-size:16px; }
+  button { background:var(--accent); color:#06121f; border:0; border-radius:8px; padding:10px 14px; font-weight:600; font-size:15px; }
+  button.secondary { background:#2a323c; color:var(--fg); }
+  button:disabled { opacity:.5; }
+  #gate { position:fixed; inset:0; background:rgba(0,0,0,.75); display:none; align-items:center; justify-content:center; padding:16px; }
+  #gate .box { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; width:min(380px, 100%); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Embodi LAN Bench</h1>
+  <span id="saddle" class="pill">Saddle …</span>
+  <span id="stream" class="pill">stream …</span>
+  <span id="log" class="pill"></span>
+</header>
+<main>
+  <section>
+    <h2>Live signal &amp; AfferentBus seats (read-only)</h2>
+    <div id="seats"></div>
+    <div id="other" class="meta"></div>
+    <h2 style="margin-top:8px">SensoryCortex feel</h2>
+    <div id="feel" class="feel">…</div>
+    <div id="note" class="meta" style="margin-top:6px"></div>
+  </section>
+  <section>
+    <h2>Direct mind chat</h2>
+    <div id="chat"></div>
+    <form id="chatform">
+      <input type="text" id="msg" placeholder="Say something to the mind…" autocomplete="off">
+      <button id="send" type="submit">Send</button>
+    </form>
+    <form id="markerform">
+      <input type="text" id="marker" placeholder="Bench marker, e.g. firm press A2 — noticed?" autocomplete="off">
+      <button class="secondary" type="submit">Mark</button>
+    </form>
+  </section>
+</main>
+<div id="gate"><div class="box">
+  <h2>Bench token</h2>
+  <form id="gateform"><input type="password" id="tok" placeholder="EMBODI_BENCH_TOKEN"><button type="submit">Open</button></form>
+  <div id="gateerr" class="meta"></div>
+</div></div>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var token = sessionStorage.getItem("bench_token") || "";
+  var es = null, pollTimer = null;
+
+  function url(path) {
+    if (!token) return path;
+    return path + (path.indexOf("?") >= 0 ? "&" : "?") + "token=" + encodeURIComponent(token);
+  }
+  function headers(extra) {
+    var h = extra || {};
+    if (token) h["X-Bench-Token"] = token;
+    return h;
+  }
+  function showGate(msg) {
+    $("gate").style.display = "flex";
+    $("gateerr").textContent = msg || "";
+    $("tok").focus();
+  }
+  function pill(el, text, cls) { el.textContent = text; el.className = "pill" + (cls ? " " + cls : ""); }
+  function fmt(x, d) { return (x === null || x === undefined) ? "n/a" : (typeof x === "number" ? x.toFixed(d) : String(x)); }
+  function esc(s) { return String(s === null || s === undefined ? "" : s).replace(/[&<>"]/g, function (c) { return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]; }); }
+
+  function render(snap) {
+    var saddle = $("saddle");
+    if (snap.saddle_reachable) pill(saddle, "Saddle live", "on");
+    else pill(saddle, "Saddle unreachable" + (snap.saddle_error ? ": " + snap.saddle_error : ""), "off");
+    var box = $("seats");
+    var html = "";
+    (snap.seats || []).forEach(function (s) {
+      var live = !!s.in_sensations && !s.lingering;
+      var inten = s.intensity;
+      var pct = Math.max(0, Math.min(100, (inten || 0) * 100));
+      var delivered = s.in_sensations ? (s.lingering ? "afterglow (lingering)" : "in sensations") : "not in sensations";
+      html += '<div class="seat' + (live ? " live" : "") + '">' +
+        '<div class="top"><span class="name">' + esc(s.seat) + '</span><span class="ch">' +
+        (s.channel !== null && s.channel !== undefined ? "A" + esc(s.channel) : "") + '</span></div>' +
+        '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
+        '<div class="meta">' +
+        '<span class="tag' + (live ? " p" : "") + '">' + delivered + '</span>' +
+        '<span>intensity ' + fmt(inten, 3) + '</span>' +
+        '<span>feel zone ' + fmt(s.feel_zone, 3) + '</span>' +
+        '<span>' + (s.in_feel ? "in feel()" : "not in feel()") + '</span>' +
+        (s.raw_counts !== undefined ? '<span>raw ' + fmt(s.raw_counts, 0) + '</span>' : '') +
+        (s.state !== undefined ? '<span>' + esc(s.state) + '</span>' : '') +
+        (s.rest_status !== undefined ? '<span>rest ' + esc(s.rest_status) + '</span>' : '') +
+        (s.clipped !== undefined ? '<span>' + (s.clipped ? "clipped" : "unclipped") + '</span>' : '') +
+        '</div>' +
+        (s.description ? '<div class="meta">' + esc(s.description) + '</div>' : '') +
+        '</div>';
+    });
+    box.innerHTML = html || '<div class="meta">no seats yet</div>';
+    var other = snap.other_sensations || [];
+    $("other").textContent = other.length ? "other sensations: " + other.map(function (o) { return o.zone + " " + fmt(o.intensity, 2); }).join(", ") : "";
+    var f = snap.feel || {};
+    var lines = [];
+    if (f.feel_line) lines.push(f.feel_line);
+    lines.push("source: " + (f.source || "n/a") + "   source_path: " + (f.source_path || "n/a") + "   mood: " + (f.mood || "n/a"));
+    if (f.delta_from_last) lines.push("delta: " + f.delta_from_last);
+    (f.salient || []).forEach(function (s) { lines.push("- " + s.zone + " " + fmt(s.intensity, 2) + (s.temporal_quality ? " (" + s.temporal_quality + ")" : "") + (s.description ? ": " + s.description : "")); });
+    $("feel").textContent = lines.join("\n");
+  }
+
+  function startStream() {
+    if (es) { es.close(); es = null; }
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (!window.EventSource) { startPolling(); return; }
+    es = new EventSource(url("/bench/stream"));
+    es.addEventListener("telemetry", function (ev) {
+      pill($("stream"), "stream live", "on");
+      try { render(JSON.parse(ev.data)); } catch (e) {}
+    });
+    es.onerror = function () {
+      pill($("stream"), "stream reconnecting", "off");
+      fetch(url("/bench/telemetry"), { headers: headers() }).then(function (r) {
+        if (r.status === 401) { es.close(); showGate("Token rejected."); }
+      }).catch(function () {});
+    };
+  }
+  function startPolling() {
+    pollTimer = setInterval(function () {
+      fetch(url("/bench/telemetry"), { headers: headers() }).then(function (r) {
+        if (r.status === 401) { showGate("Token rejected."); return null; }
+        return r.json();
+      }).then(function (j) { if (j) { pill($("stream"), "polling", "on"); render(j); } }).catch(function () {});
+    }, 250);
+  }
+
+  function addMsg(cls, who, text, extra) {
+    var d = document.createElement("div");
+    d.className = "msg " + cls;
+    d.innerHTML = '<div class="who">' + esc(who) + '</div>' + esc(text) + (extra || "");
+    $("chat").appendChild(d);
+    $("chat").scrollTop = $("chat").scrollHeight;
+  }
+
+  $("chatform").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var text = $("msg").value.trim();
+    if (!text) return;
+    $("msg").value = "";
+    addMsg("bob", "Bob", text);
+    $("send").disabled = true;
+    fetch(url("/bench/chat"), { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify({ message: text }) })
+      .then(function (r) {
+        if (r.status === 401) { showGate("Token rejected."); return null; }
+        return r.json().then(function (j) { return { status: r.status, j: j }; });
+      })
+      .then(function (res) {
+        if (!res) return;
+        var j = res.j || {};
+        if (res.status !== 200) { addMsg("err", "bench", j.detail || ("HTTP " + res.status)); return; }
+        var extra = "";
+        var payloads = { feel_payloads: j.feel_payloads || [], tool_calls: j.tool_calls || [] };
+        if (payloads.feel_payloads.length || payloads.tool_calls.length) {
+          extra = '<details><summary>feel() / body tool payloads seen by the mind</summary><pre>' + esc(JSON.stringify(payloads, null, 2)) + '</pre></details>';
+        }
+        addMsg(j.ok ? "mind" : "err", "mind · " + fmt(j.latency_ms, 0) + " ms", j.ok ? j.reply : ("error: " + j.error), extra);
+      })
+      .catch(function (e) { addMsg("err", "bench", String(e)); })
+      .then(function () { $("send").disabled = false; $("msg").focus(); });
+  });
+
+  $("markerform").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var text = $("marker").value.trim();
+    if (!text) return;
+    $("marker").value = "";
+    fetch(url("/bench/marker"), { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify({ note: text }) })
+      .then(function (r) {
+        if (r.status === 401) { showGate("Token rejected."); return null; }
+        return r.json();
+      })
+      .then(function (j) { if (j) addMsg("marker", "marker · " + (j.ts || ""), text); })
+      .catch(function (e) { addMsg("err", "bench", String(e)); });
+  });
+
+  $("gateform").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    token = $("tok").value.trim();
+    sessionStorage.setItem("bench_token", token);
+    $("gate").style.display = "none";
+    startStream();
+  });
+
+  fetch("/bench/health").then(function (r) { return r.json(); }).then(function (h) {
+    $("log").textContent = h.log_path ? "log: " + h.log_path : "";
+    pill($("saddle"), h.saddle_reachable ? "Saddle live" : "Saddle unreachable", h.saddle_reachable ? "on" : "off");
+    if (h.auth_required && !token) { showGate(""); return; }
+    startStream();
+  }).catch(function () { startStream(); });
+})();
+</script>
+</body>
+</html>
