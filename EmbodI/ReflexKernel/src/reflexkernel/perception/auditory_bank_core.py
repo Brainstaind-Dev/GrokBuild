@@ -33,6 +33,14 @@ SOURCE_PATH_VIRTUAL: str = "virtual"
 PROVENANCE_HARDWARE: str = "hardware"
 SOURCE_PATH_HARDWARE_PREFIX: str = "hw:"
 
+# Stimulus.source per provenance: hardware audio is never labeled virtual.
+STIMULUS_SOURCE_VIRTUAL: str = "virtual_auditory_bank"
+STIMULUS_SOURCE_HARDWARE: str = "hardware_auditory_bank"
+STIMULUS_SOURCE_BY_PROVENANCE: Dict[str, str] = {
+    PROVENANCE_VIRTUAL: STIMULUS_SOURCE_VIRTUAL,
+    PROVENANCE_HARDWARE: STIMULUS_SOURCE_HARDWARE,
+}
+
 
 def _virtual_source_ok(source_path: Any) -> bool:
     return isinstance(source_path, str) and (
@@ -295,7 +303,7 @@ def band_stimuli_from_pattern(pattern: Mapping[str, Any]) -> List[Stimulus]:
                     "source_path": str(pattern["source_path"]),
                 },
                 confidence=_clamp01(sal[i]),  # salience over noise floor, not value
-                source="virtual_auditory_bank",
+                source=STIMULUS_SOURCE_BY_PROVENANCE[str(pattern["provenance"])],
             )
         )
     return out
