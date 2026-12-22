@@ -73,6 +73,9 @@ def _build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--port", type=int, default=8080, help="Bench port (default 8080)")
     bench.add_argument("--log-dir", default=None, help="Session JSONL dir (default <repo>/logs/bench)")
     bench.add_argument("--poll-hz", type=float, default=4.5, help="Saddle read rate for the strip (default 4.5)")
+    from HIAgent.bench.live_launch import add_live_arguments
+
+    add_live_arguments(bench)
     bench.add_argument(
         "--token",
         default=None,
@@ -119,6 +122,11 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config(**overrides)
     agent = HigherIntelligenceAgent(cfg)
+
+    if args.command == "bench" and getattr(args, "live", False):
+        from HIAgent.bench.live_launch import run_live
+
+        return run_live(args, cfg, HigherIntelligenceAgent)
 
     if args.command == "bench":
         return _run_bench(args, cfg, agent)

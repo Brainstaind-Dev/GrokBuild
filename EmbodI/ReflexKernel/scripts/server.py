@@ -48,7 +48,7 @@ from reflexkernel.config import load_config  # noqa: E402
 from reflexkernel.interface.server import create_app, run_server  # noqa: E402
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(
         description="ReflexKernel Remote Server (FastAPI + WebSocket)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -126,13 +126,27 @@ def main() -> None:
     print(f"Background tick: {tick_hz} Hz" if tick_hz else "Background tick: off")
 
     print(f"Server will listen on http://{server_cfg.host}:{server_cfg.port}")
-    print(f"API key in use: {server_cfg.api_key}  (change this for anything beyond local dev!)")
+    print("API key: set (not printed)")
     print(f"Swagger UI: http://{server_cfg.host}:{server_cfg.port}/docs")
     print(f"WebSocket:  ws://{server_cfg.host}:{server_cfg.port}{server_cfg.ws_path}?api_key=...")
     print()
 
     # Create the kernel
     kernel = ReflexKernel(config=cfg)
+
+    # Live ADS1115 4-ch front FSR config: bind the real chip through AfferentBus,
+    # loudly (never fake zeros). Other configs are untouched.
+    from scripts.live_hardware import LiveHardwareError, bind_live_hardware, is_live_hardware_config
+
+    if is_live_hardware_config(cfg):
+        try:
+            present = bind_live_hardware(kernel, cfg)
+        except LiveHardwareError as exc:
+            print(f"[LIVE HARDWARE ERROR] {exc}", file=sys.stderr)
+            if kernel._running:
+                kernel.stop()
+            return 2
+        print(f"Live ADS1115 bound through AfferentBus: {', '.join(present)}")
 
     if not args.no_kernel_start:
         kernel.start()
@@ -196,4 +210,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
