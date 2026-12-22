@@ -28,6 +28,9 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import logging
+import math
+import os
+import threading
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -175,15 +178,57 @@ class EventBroadcaster:
 # FastAPI Application Factory
 # ------------------------------------------------------------------
 
+DEFAULT_LIVE_TICK_HZ = 5.0  # standalone Saddle CLI default; 4-ch ADS1115 sweep is ~60-70 ms
+
+
+def parse_tick_hz(value: Any) -> Optional[float]:
+    """Normalize a background-tick rate.
+
+    None or "" -> None (disabled). 0 -> None (disabled). Must be a finite,
+    non-negative number; anything else raises ValueError.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"tick_hz must be a number, got {value!r}")
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    try:
+        hz = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"tick_hz must be a number, got {value!r}") from exc
+    if not math.isfinite(hz) or hz < 0:
+        raise ValueError(f"tick_hz must be a finite number >= 0, got {value!r}")
+    return hz if hz > 0 else None
+
+
+def resolve_tick_hz(cli_value: Any = None, environ: Optional[Dict[str, str]] = None) -> Optional[float]:
+    """CLI --tick-hz > SADDLE_TICK_HZ env > live default (5.0 Hz). 0 disables."""
+    env = os.environ if environ is None else environ
+    if cli_value is not None:
+        return parse_tick_hz(cli_value)
+    if env.get("SADDLE_TICK_HZ") not in (None, ""):
+        return parse_tick_hz(env.get("SADDLE_TICK_HZ"))
+    return DEFAULT_LIVE_TICK_HZ
+
+
 def create_app(
     kernel: Optional[ReflexKernel] = None,
     server_config: Optional[ServerConfig] = None,
     broadcaster: Optional[EventBroadcaster] = None,
+    tick_hz: Optional[float] = None,
 ) -> "FastAPI":
     """
     Create a configured FastAPI application wired to a ReflexKernel instance.
 
     If kernel is None, a default simulation kernel will be created (for quick testing).
+    tick_hz: background body tick rate in Hz. None (default) or 0 disables it, so
+        the body only advances when a request drives it (deterministic tests).
+        When > 0, a lifespan thread steps the body at that rate, so cached
+        state (GET /api/v1/afferent/snapshot, /sensations, /experience) stays
+        live with no client feel() calls. Standalone CLI default: 5.0 Hz.
     """
     # Local import so the package can be imported without [server] extras
     try:
@@ -215,6 +260,8 @@ def create_app(
 
     if broadcaster is None:
         broadcaster = EventBroadcaster()
+
+    tick_hz = parse_tick_hz(tick_hz)
 
     # Shared VirtualSensorSimulator so that signals received via the Saddle (interface)
     # can drive the abstraction layer. This lets coherent sensations be produced as part
@@ -284,7 +331,18 @@ def create_app(
         except Exception as exc:
             logger.debug("Cortex feed failed (non-fatal): %s", exc)
 
+    # One lock serializes every body mutation/drive and every cached-state read
+    # so background ticks, HTTP feel()/step calls and read-only snapshots never
+    # interleave or observe half-updated caches. RLock: drive calls nest safely.
+    body_lock = threading.RLock()
+    loop_holder: Dict[str, Any] = {"loop": None}
+    tick_state: Dict[str, Any] = {"count": 0, "errors": 0, "thread": None, "stop": None}
+
     def _drive_abstraction_and_feed(num_steps: int = 1):
+        with body_lock:
+            return _drive_abstraction_and_feed_unlocked(num_steps)
+
+    def _drive_abstraction_and_feed_unlocked(num_steps: int = 1):
         """Tick the body (hardware poll + optional virtual theater) and refresh HI feel-cache.
 
         Kernel.step always runs so Pad-Read / Tick-Door can write feel-cache.
@@ -352,9 +410,44 @@ def create_app(
             _drive(3)
         except Exception:
             pass
+        loop_holder["loop"] = asyncio.get_running_loop()
+        if tick_hz:
+            stop_event = threading.Event()
+            period = 1.0 / float(tick_hz)
+
+            def _background_tick_loop() -> None:
+                logger.info("Saddle background tick started at %.3f Hz", tick_hz)
+                while not stop_event.is_set():
+                    t0 = time.monotonic()
+                    try:
+                        _drive_abstraction_and_feed(1)
+                        tick_state["count"] += 1
+                    except Exception as exc:  # keep ticking through transient read errors
+                        tick_state["errors"] += 1
+                        logger.warning("Saddle background tick failed (continuing): %s", exc)
+                    stop_event.wait(max(0.0, period - (time.monotonic() - t0)))
+                logger.info("Saddle background tick stopped")
+
+            thread = threading.Thread(
+                target=_background_tick_loop, name="saddle-background-tick", daemon=True
+            )
+            tick_state["stop"] = stop_event
+            tick_state["thread"] = thread
+            thread.start()
         yield
         # Shutdown
         logger.info("ReflexKernel server shutting down...")
+        stop_event = tick_state.get("stop")
+        thread = tick_state.get("thread")
+        if stop_event is not None:
+            stop_event.set()
+        if thread is not None:
+            thread.join(timeout=5.0)
+            if thread.is_alive():
+                logger.warning("Saddle background tick thread did not stop within 5 s")
+        tick_state["thread"] = None
+        tick_state["stop"] = None
+        loop_holder["loop"] = None
         if kernel._running:  # type: ignore[attr-defined]
             kernel.stop()
 
@@ -422,7 +515,7 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.post("/api/v1/thought", response_model=AckResponse, tags=["Control"])
-    async def inject_thought(
+    def inject_thought(
         body: ThoughtSeedRequest,
         _: str = Depends(check_rate_limit),
     ) -> AckResponse:
@@ -433,50 +526,54 @@ def create_app(
         as part of the interface processing, and the resulting stimuli are fed to the kernel
         so the visualization (and reflexes) can reflect the sensations.
         """
-        logger.info("Remote thought seed received: %s", {k: v for k, v in body.model_dump().items() if v is not None})
-        kernel.inject_thought_seed(body.model_dump(exclude_unset=True))
-        # Drive abstraction from the interface so sensations are generated and reflected in viz
-        try:
-            _drive = app.state._drive_abstraction_and_feed
-            _drive(2)
-        except Exception as e:
-            logger.debug("Abstraction drive on thought failed (non-fatal): %s", e)
-        return AckResponse(ok=True)
+        with body_lock:
+            logger.info("Remote thought seed received: %s", {k: v for k, v in body.model_dump().items() if v is not None})
+            kernel.inject_thought_seed(body.model_dump(exclude_unset=True))
+            # Drive abstraction from the interface so sensations are generated and reflected in viz
+            try:
+                _drive = app.state._drive_abstraction_and_feed
+                _drive(2)
+            except Exception as e:
+                logger.debug("Abstraction drive on thought failed (non-fatal): %s", e)
+            return AckResponse(ok=True)
 
     @app.post("/api/v1/reward", response_model=AckResponse, tags=["Control"])
-    async def send_reward_endpoint(
+    def send_reward_endpoint(
         body: RewardRequest,
         _: str = Depends(check_rate_limit),
     ) -> AckResponse:
         """Send a scalar reward signal to the learner."""
-        logger.info("Remote reward: value=%.3f reason=%s", body.value, body.reason)
-        kernel.send_reward(body.value, body.reason, body.window_steps)
-        return AckResponse(ok=True)
+        with body_lock:
+            logger.info("Remote reward: value=%.3f reason=%s", body.value, body.reason)
+            kernel.send_reward(body.value, body.reason, body.window_steps)
+            return AckResponse(ok=True)
 
     @app.post("/api/v1/demo/begin", response_model=AckResponse, tags=["Control"])
-    async def begin_demo(
+    def begin_demo(
         body: BeginDemoRequest,
         _: str = Depends(check_rate_limit),
     ) -> AckResponse:
         """Start recording a demonstration for imitation learning."""
-        name = body.name
-        kernel.begin_demonstration(name)
-        logger.info("Remote demo begin: %s", name)
-        return AckResponse(ok=True, demo=name)
+        with body_lock:
+            name = body.name
+            kernel.begin_demonstration(name)
+            logger.info("Remote demo begin: %s", name)
+            return AckResponse(ok=True, demo=name)
 
     @app.post("/api/v1/demo/end", response_model=AckResponse, tags=["Control"])
-    async def end_demo(
+    def end_demo(
         body: EndDemoRequest = EndDemoRequest(),
         _: str = Depends(check_rate_limit),
     ) -> AckResponse:
         """End the current demonstration and ingest it into the learner."""
-        outcome = body.outcome
-        name = kernel.end_demonstration(outcome)
-        logger.info("Remote demo ended: %s", name)
-        return AckResponse(ok=True, ended=name)
+        with body_lock:
+            outcome = body.outcome
+            name = kernel.end_demonstration(outcome)
+            logger.info("Remote demo ended: %s", name)
+            return AckResponse(ok=True, ended=name)
 
     @app.post("/api/v1/stimulus", response_model=AckResponse, tags=["Control"])
-    async def inject_stimulus_endpoint(
+    def inject_stimulus_endpoint(
         body: InjectStimulusRequest,
         _: str = Depends(check_rate_limit),
     ) -> AckResponse:
@@ -486,24 +583,25 @@ def create_app(
         the generated rich sensations can influence the kernel and be reflected
         in the visualization.
         """
-        stim_dict = body.model_dump(exclude_unset=True)
-        from ..types import Stimulus  # local import to avoid circular issues at top level
+        with body_lock:
+            stim_dict = body.model_dump(exclude_unset=True)
+            from ..types import Stimulus  # local import to avoid circular issues at top level
 
-        try:
-            stim = Stimulus.from_dict(stim_dict)
-        except Exception:
-            stim = Stimulus(modality=body.modality, data=body.data, confidence=body.confidence, source=body.source)
-        kernel.step(extra_stimuli=[stim])
-        # Drive abstraction so interface-received signals produce sensations that the body/viz can reflect
-        try:
-            _drive = app.state._drive_abstraction_and_feed
-            _drive(1)
-        except Exception as e:
-            logger.debug("Abstraction drive on stimulus failed (non-fatal): %s", e)
-        return AckResponse(ok=True)
+            try:
+                stim = Stimulus.from_dict(stim_dict)
+            except Exception:
+                stim = Stimulus(modality=body.modality, data=body.data, confidence=body.confidence, source=body.source)
+            kernel.step(extra_stimuli=[stim])
+            # Drive abstraction so interface-received signals produce sensations that the body/viz can reflect
+            try:
+                _drive = app.state._drive_abstraction_and_feed
+                _drive(1)
+            except Exception as e:
+                logger.debug("Abstraction drive on stimulus failed (non-fatal): %s", e)
+            return AckResponse(ok=True)
 
     @app.get("/api/v1/state", response_model=StateResponse, tags=["Control"])
-    async def get_state_endpoint(
+    def get_state_endpoint(
         detail_level: str = "normal",
         _: str = Depends(check_rate_limit),
     ) -> StateResponse:
@@ -513,29 +611,30 @@ def create_app(
         Defaults to normal detail + capped sensations so higher intelligence receives
         meaningful felt-body info without overload.
         """
-        state = kernel.get_state()
-        dl = DetailLevel(detail_level) if detail_level in ("normal", "enhanced", "diagnostic") else DetailLevel.NORMAL
-        # One-Body: consume drive return. Never mint a twin VirtualSensorSimulator.
-        out = None
-        try:
-            _drive = app.state._drive_abstraction_and_feed
-            out = _drive(1)
-        except Exception:
-            out = getattr(kernel, "get_last_abstraction", lambda: None)()
-        if out is None:
-            out = getattr(kernel, "get_last_abstraction", lambda: None)()
-        _n_cached = len(kernel.get_last_sensations()) if hasattr(kernel, "get_last_sensations") else 0
-        sensations = _feel_cache_dicts(max(3, _n_cached))
-        summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
-        summary["detail_level"] = dl.value
-        resp = StateResponse(**state)
-        resp.sensations = sensations
-        resp.state_summary = summary
-        return resp
+        with body_lock:
+            state = kernel.get_state()
+            dl = DetailLevel(detail_level) if detail_level in ("normal", "enhanced", "diagnostic") else DetailLevel.NORMAL
+            # One-Body: consume drive return. Never mint a twin VirtualSensorSimulator.
+            out = None
+            try:
+                _drive = app.state._drive_abstraction_and_feed
+                out = _drive(1)
+            except Exception:
+                out = getattr(kernel, "get_last_abstraction", lambda: None)()
+            if out is None:
+                out = getattr(kernel, "get_last_abstraction", lambda: None)()
+            _n_cached = len(kernel.get_last_sensations()) if hasattr(kernel, "get_last_sensations") else 0
+            sensations = _feel_cache_dicts(max(3, _n_cached))
+            summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
+            summary["detail_level"] = dl.value
+            resp = StateResponse(**state)
+            resp.sensations = sensations
+            resp.state_summary = summary
+            return resp
 
 
     @app.get("/api/v1/sensations", response_model=SensationsResponse, tags=["Control"])
-    async def get_sensations_endpoint(
+    def get_sensations_endpoint(
         detail_level: str = "normal",
         _: str = Depends(check_rate_limit),
     ) -> SensationsResponse:
@@ -545,24 +644,25 @@ def create_app(
         Default normal keeps it lightweight and non-overloading; use enhanced/diagnostic only when needed.
         Sensations are capped.
         """
-        dl = DetailLevel(detail_level) if detail_level in ("normal", "enhanced", "diagnostic") else DetailLevel.NORMAL
-        # One-Body: consume drive return. Never mint a twin sim on GET.
-        out = None
-        try:
-            _drive = app.state._drive_abstraction_and_feed
-            out = _drive(1)
-        except Exception:
-            out = getattr(kernel, "get_last_abstraction", lambda: None)()
-        if out is None:
-            out = getattr(kernel, "get_last_abstraction", lambda: None)()
-        _n_cached = len(kernel.get_last_sensations()) if hasattr(kernel, "get_last_sensations") else 0
-        sensations = _feel_cache_dicts(max(3, _n_cached))
-        summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
-        summary["detail_level"] = dl.value
-        return SensationsResponse(detail_level=dl.value, sensations=sensations, state_summary=summary)
+        with body_lock:
+            dl = DetailLevel(detail_level) if detail_level in ("normal", "enhanced", "diagnostic") else DetailLevel.NORMAL
+            # One-Body: consume drive return. Never mint a twin sim on GET.
+            out = None
+            try:
+                _drive = app.state._drive_abstraction_and_feed
+                out = _drive(1)
+            except Exception:
+                out = getattr(kernel, "get_last_abstraction", lambda: None)()
+            if out is None:
+                out = getattr(kernel, "get_last_abstraction", lambda: None)()
+            _n_cached = len(kernel.get_last_sensations()) if hasattr(kernel, "get_last_sensations") else 0
+            sensations = _feel_cache_dicts(max(3, _n_cached))
+            summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
+            summary["detail_level"] = dl.value
+            return SensationsResponse(detail_level=dl.value, sensations=sensations, state_summary=summary)
 
     @app.get("/api/v1/experience", tags=["Cortex"])
-    async def get_experience_endpoint(
+    def get_experience_endpoint(
         force: bool = False,
         _: str = Depends(check_rate_limit),
     ) -> Dict[str, Any]:
@@ -571,48 +671,49 @@ def create_app(
         Soft-dependent: if Cortex is not available, returns available cached experience
         or builds a minimal envelope from sensations/state.
         """
-        try:
-            _drive = app.state._drive_abstraction_and_feed
-            _drive(1)
-        except Exception:
-            pass
-
-        holder = getattr(app.state, "cortex_holder", None) or {}
-        cortex = getattr(app.state, "cortex", None) or holder.get("cortex")
-        if cortex is not None:
+        with body_lock:
             try:
-                from SensoryCortex.adapters import from_kernel
-                from SensoryCortex.integration import experience_to_dict
+                _drive = app.state._drive_abstraction_and_feed
+                _drive(1)
+            except Exception:
+                pass
 
-                coherent = from_kernel(kernel)
-                update = cortex.process_coherent_input(
-                    coherent, respect_gate=not force, force=force
-                )
-                exp = experience_to_dict(update) or holder.get("last_experience")
-                if exp is not None:
-                    holder["last_experience"] = exp
-                    return {"ok": True, "experience": exp, "source": "sensory_cortex"}
-            except Exception as exc:
-                logger.debug("experience endpoint cortex path failed: %s", exc)
+            holder = getattr(app.state, "cortex_holder", None) or {}
+            cortex = getattr(app.state, "cortex", None) or holder.get("cortex")
+            if cortex is not None:
+                try:
+                    from SensoryCortex.adapters import from_kernel
+                    from SensoryCortex.integration import experience_to_dict
 
-        # Fallback: raw sensations package without Cortex
-        sens = []
-        if hasattr(kernel, "get_last_sensations"):
-            for s in kernel.get_last_sensations():
-                if hasattr(s, "to_dict"):
-                    sens.append(s.to_dict())
-                elif isinstance(s, dict):
-                    sens.append(s)
-        state = kernel.get_state()
-        return {
-            "ok": True,
-            "experience": {
-                "affective_core": state.get("context"),
-                "salient_sensations": sens,
-                "source": "fallback_no_cortex",
-            },
-            "source": "fallback",
-        }
+                    coherent = from_kernel(kernel)
+                    update = cortex.process_coherent_input(
+                        coherent, respect_gate=not force, force=force
+                    )
+                    exp = experience_to_dict(update) or holder.get("last_experience")
+                    if exp is not None:
+                        holder["last_experience"] = exp
+                        return {"ok": True, "experience": exp, "source": "sensory_cortex"}
+                except Exception as exc:
+                    logger.debug("experience endpoint cortex path failed: %s", exc)
+
+            # Fallback: raw sensations package without Cortex
+            sens = []
+            if hasattr(kernel, "get_last_sensations"):
+                for s in kernel.get_last_sensations():
+                    if hasattr(s, "to_dict"):
+                        sens.append(s.to_dict())
+                    elif isinstance(s, dict):
+                        sens.append(s)
+            state = kernel.get_state()
+            return {
+                "ok": True,
+                "experience": {
+                    "affective_core": state.get("context"),
+                    "salient_sensations": sens,
+                    "source": "fallback_no_cortex",
+                },
+                "source": "fallback",
+            }
 
     # ------------------------------------------------------------------
     # Read-only afferent snapshot (bench telemetry)
@@ -633,7 +734,7 @@ def create_app(
         return out
 
     @app.get("/api/v1/afferent/snapshot", tags=["Control"])
-    async def afferent_snapshot_endpoint(
+    def afferent_snapshot_endpoint(
         request: Request,
         _: str = Depends(require_auth),
     ) -> Dict[str, Any]:
@@ -652,124 +753,131 @@ def create_app(
                 detail="afferent snapshot is localhost-only",
             )
 
-        sensations = _cached_sensation_dicts()
-        by_zone: Dict[str, Dict[str, Any]] = {}
-        for s in sensations:
-            z = s.get("zone")
-            if z and str(z) not in by_zone:
-                by_zone[str(z)] = s
+        # Read under the body lock so a background tick or feel() cannot
+        # leave a half-updated mix of records, sensations and feel.
+        with body_lock:
+            sensations = _cached_sensation_dicts()
+            by_zone: Dict[str, Dict[str, Any]] = {}
+            for s in sensations:
+                z = s.get("zone")
+                if z and str(z) not in by_zone:
+                    by_zone[str(z)] = s
 
-        hs = None
-        try:
-            hs = kernel.perception.get("hardware") if kernel.perception is not None else None
-        except Exception:
             hs = None
-        records = tuple(getattr(hs, "last_records", ()) or ()) if hs is not None else ()
-        if not records:
-            records = tuple(getattr(kernel, "last_residuals", ()) or ())
+            try:
+                hs = kernel.perception.get("hardware") if kernel.perception is not None else None
+            except Exception:
+                hs = None
+            records = tuple(getattr(hs, "last_records", ()) or ()) if hs is not None else ()
+            if not records:
+                records = tuple(getattr(kernel, "last_residuals", ()) or ())
 
-        afferent = getattr(kernel, "afferent", None)
-        seats: List[Dict[str, Any]] = []
-        for r in records:
-            site = getattr(r, "site", None)
-            if not site:
-                continue  # unseated padding channel (CHANNEL_ABSENT)
-            ch = getattr(r, "channel", None)
-            device_id = None
-            if afferent is not None and hasattr(afferent, "site_holder"):
-                try:
-                    device_id = afferent.site_holder(str(site))
-                except Exception:
-                    device_id = None
-            state = _enum_value(getattr(r, "state", None))
-            reason = _enum_value(getattr(r, "reason", None))
-            glow = getattr(r, "afterglow", None)
-            sens = by_zone.get(str(site))
-            tq = str(_enum_value((sens or {}).get("temporal_quality")) or "").lower()
-            seats.append(
-                {
-                    "seat": str(site),
-                    "channel": ch,
-                    "device_id": device_id,
-                    "raw": getattr(r, "raw_counts", None),
-                    "force": getattr(r, "force", None),
-                    "intensity": (sens or {}).get("intensity"),
-                    "residual": state,
-                    "reason": reason,
-                    "rest_status": _enum_value(getattr(r, "rest_status", None)),
-                    "rest_departure": getattr(r, "rest_departure", None),
-                    "clipped": bool(getattr(r, "clipped", False)),
-                    "afterglow": glow,
-                    "in_sensations": sens is not None,
-                    "lingering": tq == "lingering" or (state == "QUIET" and glow is not None),
-                    "temporal_quality": tq or None,
-                    "description": (sens or {}).get("description"),
-                }
-            )
+            afferent = getattr(kernel, "afferent", None)
+            seats: List[Dict[str, Any]] = []
+            for r in records:
+                site = getattr(r, "site", None)
+                if not site:
+                    continue  # unseated padding channel (CHANNEL_ABSENT)
+                ch = getattr(r, "channel", None)
+                device_id = None
+                if afferent is not None and hasattr(afferent, "site_holder"):
+                    try:
+                        device_id = afferent.site_holder(str(site))
+                    except Exception:
+                        device_id = None
+                state = _enum_value(getattr(r, "state", None))
+                reason = _enum_value(getattr(r, "reason", None))
+                glow = getattr(r, "afterglow", None)
+                sens = by_zone.get(str(site))
+                tq = str(_enum_value((sens or {}).get("temporal_quality")) or "").lower()
+                seats.append(
+                    {
+                        "seat": str(site),
+                        "channel": ch,
+                        "device_id": device_id,
+                        "raw": getattr(r, "raw_counts", None),
+                        "force": getattr(r, "force", None),
+                        "intensity": (sens or {}).get("intensity"),
+                        "residual": state,
+                        "reason": reason,
+                        "rest_status": _enum_value(getattr(r, "rest_status", None)),
+                        "rest_departure": getattr(r, "rest_departure", None),
+                        "clipped": bool(getattr(r, "clipped", False)),
+                        "afterglow": glow,
+                        "in_sensations": sens is not None,
+                        "lingering": tq == "lingering" or (state == "QUIET" and glow is not None),
+                        "temporal_quality": tq or None,
+                        "description": (sens or {}).get("description"),
+                    }
+                )
 
-        holder = getattr(app.state, "cortex_holder", None) or {}
-        exp = holder.get("last_experience")
-        exp = exp if isinstance(exp, dict) else {}
-        ap = exp.get("activation_pattern") if isinstance(exp.get("activation_pattern"), dict) else {}
-        meta = ap.get("meta") if isinstance(ap.get("meta"), dict) else {}
-        core = exp.get("affective_core") if isinstance(exp.get("affective_core"), dict) else {}
-        salience = ap.get("salience") if isinstance(ap.get("salience"), dict) else {}
-        feel = {
-            "source": "sensory_cortex" if exp else None,
-            "feel_line": meta.get("feel_line"),
-            "source_path": ap.get("source_path"),
-            "zones": ap.get("zones") if isinstance(ap.get("zones"), dict) else {},
-            "arousal": core.get("arousal"),
-            "valence": core.get("valence"),
-            "mood": core.get("overall_mood"),
-            "dominant": salience.get("dominant_zone"),
-            "delta_from_last": exp.get("delta_from_last"),
-            "reflex_activity": exp.get("reflex_activity"),
-            "salient": [
-                {
-                    "zone": s.get("zone"),
-                    "intensity": s.get("intensity"),
-                    "temporal_quality": str(_enum_value(s.get("temporal_quality")) or "").lower(),
-                    "description": s.get("description"),
-                }
-                for s in (exp.get("salient_sensations") or [])
-                if isinstance(s, dict)
-            ],
-            "cached": bool(exp),
-        }
-        return {
-            "ok": True,
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "tick": kernel.state.tick if hasattr(kernel, "state") else None,
-            "hardware_present": hs is not None,
-            "seats": seats,
-            "sensations": sensations,
-            "feel": feel,
-        }
+            holder = getattr(app.state, "cortex_holder", None) or {}
+            exp = holder.get("last_experience")
+            exp = exp if isinstance(exp, dict) else {}
+            ap = exp.get("activation_pattern") if isinstance(exp.get("activation_pattern"), dict) else {}
+            meta = ap.get("meta") if isinstance(ap.get("meta"), dict) else {}
+            core = exp.get("affective_core") if isinstance(exp.get("affective_core"), dict) else {}
+            salience = ap.get("salience") if isinstance(ap.get("salience"), dict) else {}
+            feel = {
+                "source": "sensory_cortex" if exp else None,
+                "feel_line": meta.get("feel_line"),
+                "source_path": ap.get("source_path"),
+                "zones": ap.get("zones") if isinstance(ap.get("zones"), dict) else {},
+                "arousal": core.get("arousal"),
+                "valence": core.get("valence"),
+                "mood": core.get("overall_mood"),
+                "dominant": salience.get("dominant_zone"),
+                "delta_from_last": exp.get("delta_from_last"),
+                "reflex_activity": exp.get("reflex_activity"),
+                "salient": [
+                    {
+                        "zone": s.get("zone"),
+                        "intensity": s.get("intensity"),
+                        "temporal_quality": str(_enum_value(s.get("temporal_quality")) or "").lower(),
+                        "description": s.get("description"),
+                    }
+                    for s in (exp.get("salient_sensations") or [])
+                    if isinstance(s, dict)
+                ],
+                "cached": bool(exp),
+            }
+            return {
+                "ok": True,
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "tick": kernel.state.tick if hasattr(kernel, "state") else None,
+                "hardware_present": hs is not None,
+                "seats": seats,
+                "sensations": sensations,
+                "feel": feel,
+                "background_tick_hz": tick_hz,
+                "background_tick_count": tick_state["count"],
+            }
 
     @app.get("/api/v1/cortex/status", tags=["Cortex"])
-    async def cortex_status_endpoint(
+    def cortex_status_endpoint(
         _: str = Depends(check_rate_limit),
     ) -> Dict[str, Any]:
-        cortex = getattr(app.state, "cortex", None)
-        if cortex is None:
-            return {"ok": False, "attached": False}
-        try:
-            return {"ok": True, "attached": True, "status": cortex.status()}
-        except Exception as exc:
-            return {"ok": False, "attached": True, "error": str(exc)}
+        with body_lock:
+            cortex = getattr(app.state, "cortex", None)
+            if cortex is None:
+                return {"ok": False, "attached": False}
+            try:
+                return {"ok": True, "attached": True, "status": cortex.status()}
+            except Exception as exc:
+                return {"ok": False, "attached": True, "error": str(exc)}
 
     @app.get("/api/v1/cortex/trend", tags=["Cortex"])
-    async def cortex_trend_endpoint(
+    def cortex_trend_endpoint(
         _: str = Depends(check_rate_limit),
     ) -> Dict[str, Any]:
-        cortex = getattr(app.state, "cortex", None)
-        if cortex is None:
-            return {"ok": False, "trend": None}
-        return {"ok": True, "trend": cortex.get_trend()}
+        with body_lock:
+            cortex = getattr(app.state, "cortex", None)
+            if cortex is None:
+                return {"ok": False, "trend": None}
+            return {"ok": True, "trend": cortex.get_trend()}
 
     @app.post("/api/v1/step", response_model=StepResponse, tags=["Control"])
-    async def step_endpoint(
+    def step_endpoint(
         body: StepRequest = StepRequest(),
         _: str = Depends(check_rate_limit),
     ) -> StepResponse:
@@ -779,42 +887,44 @@ def create_app(
         originating from (or queried via) the interface are kept live and can
         influence the visualization.
         """
-        n = body.n
-        all_actions: List[Dict[str, Any]] = []
-        last_tick = None
+        with body_lock:
+            n = body.n
+            all_actions: List[Dict[str, Any]] = []
+            last_tick = None
 
-        for _ in range(n):
-            # Support optional extra stimuli in the request
-            extra = None
-            if body.extra_stimuli:
-                from ..types import normalize_stimuli
+            for _ in range(n):
+                # Support optional extra stimuli in the request
+                extra = None
+                if body.extra_stimuli:
+                    from ..types import normalize_stimuli
 
-                extra = normalize_stimuli(list(body.extra_stimuli))
+                    extra = normalize_stimuli(list(body.extra_stimuli))
 
-            actions = kernel.step(extra_stimuli=extra)
-            all_actions.extend([a.to_dict() for a in actions])
-            last_tick = kernel.state.tick if hasattr(kernel, "state") else None
+                actions = kernel.step(extra_stimuli=extra)
+                all_actions.extend([a.to_dict() for a in actions])
+                last_tick = kernel.state.tick if hasattr(kernel, "state") else None
 
-            # Drive abstraction on steps so interface signals keep producing rich sensations
-            # that the visualization can reflect.
-            try:
-                _drive = app.state._drive_abstraction_and_feed
-                _drive(1)
-            except Exception as e:
-                logger.debug("Abstraction drive during step failed (non-fatal): %s", e)
+                # Drive abstraction on steps so interface signals keep producing rich sensations
+                # that the visualization can reflect.
+                try:
+                    _drive = app.state._drive_abstraction_and_feed
+                    _drive(1)
+                except Exception as e:
+                    logger.debug("Abstraction drive during step failed (non-fatal): %s", e)
 
-        return StepResponse(actions=all_actions, tick=last_tick)
+            return StepResponse(actions=all_actions, tick=last_tick)
 
     # Generic command fallback for maximum compatibility with existing command surface
     @app.post("/api/v1/command", response_model=Dict[str, Any], tags=["Control"])
-    async def generic_command(
+    def generic_command(
         body: CommandRequest,
         _: str = Depends(check_rate_limit),
     ) -> Dict[str, Any]:
         """Generic command passthrough (for tools already using the dict-based command surface)."""
-        cmd_dict = body.model_dump(exclude_unset=True)
-        result = kernel.command(cmd_dict)
-        return result
+        with body_lock:
+            cmd_dict = body.model_dump(exclude_unset=True)
+            result = kernel.command(cmd_dict)
+            return result
 
     # ------------------------------------------------------------------
     # WebSocket (real-time events) - basic version, enhanced in next step
@@ -882,7 +992,15 @@ def create_app(
 
     @app.get("/health", tags=["Meta"])
     async def health() -> Dict[str, Any]:
-        return {"status": "ok", "kernel_tick": kernel.state.tick if hasattr(kernel, "state") else -1}
+        thread = tick_state.get("thread")
+        return {
+            "status": "ok",
+            "kernel_tick": kernel.state.tick if hasattr(kernel, "state") else -1,
+            "background_tick_hz": tick_hz,
+            "background_tick_count": tick_state["count"],
+            "background_tick_errors": tick_state["errors"],
+            "background_tick_alive": bool(thread is not None and thread.is_alive()),
+        }
 
     @app.get("/", tags=["Meta"])
     async def root() -> Dict[str, Any]:
@@ -904,8 +1022,17 @@ def create_app(
     def _kernel_event_to_broadcaster(event_type: str, payload: Dict[str, Any]) -> None:
         try:
             msg = EventMessage(type=event_type, data=payload, ts=time.time()).model_dump()
-            # Fire-and-forget into the async broadcaster
-            asyncio.create_task(broadcaster.broadcast(msg))
+            # Fire-and-forget into the async broadcaster. Steps can now run off the
+            # event loop (threadpool endpoints, background tick), so schedule safely.
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            loop = loop_holder.get("loop")
+            if running is not None:
+                running.create_task(broadcaster.broadcast(msg))
+            elif loop is not None and loop.is_running():
+                asyncio.run_coroutine_threadsafe(broadcaster.broadcast(msg), loop)
         except Exception:
             # Never let event forwarding break anything
             pass
@@ -917,6 +1044,9 @@ def create_app(
     app.state.broadcaster = broadcaster
     app.state.kernel = kernel
     app.state.server_config = server_config
+    app.state.body_lock = body_lock
+    app.state.tick_hz = tick_hz
+    app.state.tick_state = tick_state
 
     return app
 
@@ -931,6 +1061,7 @@ def run_server(
     host: Optional[str] = None,
     port: Optional[int] = None,
     log_level: str = "info",
+    tick_hz: Optional[float] = None,
 ) -> None:
     """Run the server with uvicorn (blocking)."""
     try:
@@ -938,7 +1069,7 @@ def run_server(
     except ImportError as e:
         raise RuntimeError("uvicorn is required for run_server. Install with: pip install -e .[server]") from e
 
-    app = create_app(kernel=kernel, server_config=server_config)
+    app = create_app(kernel=kernel, server_config=server_config, tick_hz=tick_hz)
 
     effective_host = host or (server_config.host if server_config else "127.0.0.1")
     effective_port = port or (server_config.port if server_config else 8000)
