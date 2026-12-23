@@ -81,6 +81,12 @@ ROUGH_WIN: int = 6400  # 400 ms of samples for in-band beating
 ENV_RATE: int = 200  # envelope history sample rate (Hz)
 SYLL_WIN_S: float = 1.0
 
+# H-p: vocal fundamental lag range for voicing periodicity (16 kHz).
+VOICING_F0_LO_HZ: float = 80.0
+VOICING_F0_HI_HZ: float = 400.0
+VOICING_LAG_MIN: int = int(round(SAMPLE_RATE / VOICING_F0_HI_HZ))  # 40 samples
+VOICING_LAG_MAX: int = int(round(SAMPLE_RATE / VOICING_F0_LO_HZ))  # 200 samples
+
 _FORBIDDEN = ("feel_line", "gloss", "lyrics", "transcript", "route", "label")
 
 
@@ -140,7 +146,11 @@ def build_bank(
         "salience": [0.0] * n_bands,
         "envelope": 0.0,
         "hold": HOLD_EMPTY,
-        "contour": {"syllabic_mod_3_6hz": 0.0, "roughness_10_40hz": 0.0},
+        "contour": {
+            "syllabic_mod_3_6hz": 0.0,
+            "roughness_10_40hz": 0.0,
+            "voicing_periodicity": 0.0,
+        },
         "provenance": provenance,
         "source_path": source_path,
         "_state": {
@@ -200,6 +210,35 @@ def _roughness(samples: np.ndarray, edges: np.ndarray, band_power: np.ndarray) -
         acc += w * _mod_depth(env, SAMPLE_RATE, 10.0, 40.0)
         total_w += w
     return _clamp01(acc / total_w) if total_w > 1e-20 else 0.0
+
+
+def voicing_periodicity(frame: Any) -> float:
+    """H-p pre-lexical voicing cue: normalized autocorrelation peak in [0.0, 1.0].
+
+    Mean-removed hop; for each lag k in [VOICING_LAG_MIN, VOICING_LAG_MAX]
+    (80-400 Hz at 16 kHz) compute r(k) = sum x[n]x[n+k] /
+    sqrt(sum x[n]^2 * sum x[n+k]^2) over the overlap; return the largest r(k),
+    clamped to [0, 1]. Periodic voiced sound -> near 1; broadband noise -> low.
+    Silence, DC, or a degenerate overlap -> 0.0 (never NaN/Inf).
+    Pure DSP: no words, speaker labels, or thresholds.
+    """
+    x = np.asarray(frame, dtype=np.float64)
+    if x.ndim != 1 or len(x) <= VOICING_LAG_MAX or not np.all(np.isfinite(x)):
+        return 0.0
+    x = x - float(np.mean(x))
+    if float(np.dot(x, x)) <= 1e-20:
+        return 0.0
+    best = 0.0
+    for k in range(VOICING_LAG_MIN, VOICING_LAG_MAX + 1):
+        a = x[:-k]
+        b = x[k:]
+        denom = math.sqrt(float(np.dot(a, a)) * float(np.dot(b, b)))
+        if denom <= 1e-20:
+            continue
+        r = float(np.dot(a, b)) / denom
+        if r > best:
+            best = r
+    return _clamp01(best)
 
 
 def tick_bank(
@@ -266,6 +305,7 @@ def tick_bank(
     contour = {
         "syllabic_mod_3_6hz": _clamp01(_mod_depth(st["env_hist"], ENV_RATE, 3.0, 6.0)),
         "roughness_10_40hz": _roughness(st["samples"], edges, band_power),
+        "voicing_periodicity": voicing_periodicity(x),
     }
     st["tick"] += 1
     pattern: Dict[str, Any] = {
