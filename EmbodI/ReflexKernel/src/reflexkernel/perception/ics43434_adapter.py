@@ -36,6 +36,7 @@ import numpy as np
 
 from ..types import ResidualReason
 from . import auditory_bank_core as core
+from .auditory_hop_tee import HopTee
 
 PROVENANCE_HARDWARE: str = core.PROVENANCE_HARDWARE
 SOURCE_PATH_PREFIX: str = "hw:ics43434_"
@@ -283,6 +284,7 @@ class ICS43434CaptureAdapter:
         channel: str = "left",
         bus_sample_rate: int = 48000,
         tau_linger: float = core.TAU_LINGER_DEFAULT,
+        hop_tee: Optional[HopTee] = None,
     ) -> None:
         if channel not in CHANNELS:
             raise ValueError(f"channel must be one of {sorted(CHANNELS)}, got {channel!r}")
@@ -307,6 +309,15 @@ class ICS43434CaptureAdapter:
         self._pending16: List[np.ndarray] = []
         self._pending_n = 0
         self.reconnect_attempts = 0
+        # H-o: single-capture tee. This adapter is the only I2S owner; Stream B
+        # subscribes here and never opens the bus.
+        if hop_tee is not None and (
+            hop_tee.provenance, hop_tee.source_path
+        ) != (self.provenance, self.source_path):
+            raise ValueError("hop_tee provenance/source_path must match this adapter")
+        self.hop_tee: HopTee = hop_tee or HopTee(
+            provenance=self.provenance, source_path=self.source_path
+        )
 
     @property
     def connected(self) -> bool:
@@ -439,6 +450,8 @@ class ICS43434CaptureAdapter:
         self._pending_n += len(x)
 
     def _fault(self, reason: ResidualReason, error: str) -> AuditoryCaptureStep:
+        # H-o: faulted steps reach Stream B as explicit gap markers (never the bank).
+        self.hop_tee.publish_gap(reason, error)
         return AuditoryCaptureStep(
             ok=False, pattern=None, reason=reason, error=error,
             provenance=self.provenance, source_path=self.source_path,
@@ -473,6 +486,9 @@ class ICS43434CaptureAdapter:
         if not np.all(np.isfinite(hop)):
             return self._fault(ResidualReason.INVALID_READING, "non-finite samples after framing")
         pattern = core.tick_bank(self.bank, hop, provenance=PROVENANCE_HARDWARE)
+        # H-o: fork right after the hop is validated and Stream A has heard it.
+        # publish_hop never blocks, never raises, and never alters Stream A.
+        self.hop_tee.publish_hop(hop, pattern)
         return AuditoryCaptureStep(
             ok=True, pattern=pattern, reason=None, error=None,
             provenance=self.provenance, source_path=self.source_path,
