@@ -34,7 +34,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -140,7 +140,12 @@ class _Subscriber:
         self.name = name
         self.max_queue = int(max_queue)
         self.queue: Deque[HopRecord] = deque()
-        self.lost: List[HopRecord] = []  # records not delivered (queue was full)
+        # O(1) coalesced overrun tracking: only the first lost header and the
+        # last lost hop_index are kept. The lost HopRecord (and its 800-sample
+        # hop array) is dropped immediately, so a stalled subscriber costs
+        # constant memory no matter how long it stalls.
+        self.lost_first_header: Optional[HopHeader] = None
+        self.lost_last_hop_index: Optional[int] = None
         self.overruns = 0
         self.lock = threading.Lock()
 
@@ -161,39 +166,36 @@ class HopSubscription:
         return self._sub.overruns
 
     def drain(self) -> List[HopRecord]:
-        """All queued records in hop order, with TEE_OVERRUN gap markers in place."""
+        """All queued records in hop order, then the TEE_OVERRUN gap marker if any.
+
+        Lost records are always newer than every queued one (the queue only
+        drops once full, and nothing is queued again until drain), so the one
+        coalesced marker follows the queued records.
+        """
         sub = self._sub
         with sub.lock:
             queued = list(sub.queue)
-            lost = list(sub.lost)
+            first = sub.lost_first_header
+            last = sub.lost_last_hop_index
             sub.queue.clear()
-            sub.lost.clear()
-        out: List[HopRecord] = []
-        i = 0
-        lost.sort(key=lambda r: r.hop_index)
-        for rec in queued:
-            while i < len(lost) and lost[i].hop_index < rec.hop_index:
-                j = i
-                while j + 1 < len(lost) and lost[j + 1].hop_index == lost[j].hop_index + 1:
-                    j += 1
-                out.append(self._overrun_marker(lost[i], lost[j]))
-                i = j + 1
-            out.append(rec)
-        if i < len(lost):
-            out.append(self._overrun_marker(lost[i], lost[-1]))
+            sub.lost_first_header = None
+            sub.lost_last_hop_index = None
+        out: List[HopRecord] = list(queued)
+        if first is not None and last is not None:
+            out.append(self._overrun_marker(first, last))
         return out
 
     @staticmethod
-    def _overrun_marker(first: HopRecord, last: HopRecord) -> HopRecord:
-        n = last.hop_index - first.hop_index + 1
+    def _overrun_marker(first: HopHeader, last_hop_index: int) -> HopRecord:
+        n = last_hop_index - first.hop_index + 1
         return HopRecord(
-            header=first.header,
+            header=first,
             ok=False,
             reason=REASON_TEE_OVERRUN,
             hop=None,
             error=f"{n} teed record(s) not delivered: subscriber queue full",
             gap_hop_start=first.hop_index,
-            gap_hop_end=last.hop_index,
+            gap_hop_end=last_hop_index,
         )
 
     def close(self) -> None:
@@ -226,6 +228,11 @@ class HopTee:
         # Owner's own Stream A log (copies), bounded so a long live session cannot grow it forever.
         self.stream_a: Deque[StreamARecord] = deque(maxlen=STREAM_A_LOG_HOPS)
         self.publish_errors = 0
+
+    def snapshot_stream_a(self) -> List[StreamARecord]:
+        """A stable list copy of the Stream A log, safe while the owner publishes."""
+        with self._lock:
+            return list(self.stream_a)
 
     @property
     def next_hop_index(self) -> int:
@@ -261,8 +268,11 @@ class HopTee:
                     if len(sub.queue) < sub.max_queue:
                         sub.queue.append(rec)
                     else:
-                        sub.lost.append(rec)
+                        if sub.lost_first_header is None:
+                            sub.lost_first_header = rec.header
+                        sub.lost_last_hop_index = rec.hop_index
                         sub.overruns += 1
+                        # rec (and its hop array) is not retained.
             except Exception:
                 self.publish_errors += 1
 
@@ -273,12 +283,12 @@ class HopTee:
             self._next_index += 1
             header = self._header(idx)
             rec = HopRecord(header=header, ok=True, reason=None, hop=_readonly_copy(hop))
-            self.stream_a.append(
-                StreamARecord(
-                    header=header, ok=True, reason=None,
-                    pattern=copy.deepcopy(dict(pattern)) if pattern is not None else None,
-                )
+            a_rec = StreamARecord(
+                header=header, ok=True, reason=None,
+                pattern=copy.deepcopy(dict(pattern)) if pattern is not None else None,
             )
+            with self._lock:
+                self.stream_a.append(a_rec)
             self._fan_out(rec)
             return rec
         except Exception:
@@ -295,7 +305,9 @@ class HopTee:
                 header=header, ok=False, reason=_reason_str(reason) or REASON_INVALID_HOP,
                 hop=None, error=error,
             )
-            self.stream_a.append(StreamARecord(header=header, ok=False, reason=rec.reason, pattern=None))
+            a_rec = StreamARecord(header=header, ok=False, reason=rec.reason, pattern=None)
+            with self._lock:
+                self.stream_a.append(a_rec)
             self._fan_out(rec)
             return rec
         except Exception:
@@ -454,19 +466,26 @@ class SideBySideJoin:
     missing_hops: Tuple[int, ...]  # span hops with no Stream A record supplied
 
 
-def join_above_cord(span: SpeechSpan, stream_a: Sequence[StreamARecord]) -> SideBySideJoin:
+def join_above_cord(
+    span: SpeechSpan, stream_a: "Sequence[StreamARecord] | HopTee"
+) -> SideBySideJoin:
     """Attach a Stream B span to Stream A's records for its true hop window.
 
     Matches on (provenance, source_path, session_id) and
     hop_start <= hop_index <= hop_end. Non-erasing: inputs are not mutated and
     Stream A records are copied. Neither stream weights or suppresses the other.
+    stream_a may be a HopTee (read via its locked snapshot_stream_a()) or any
+    iterable of StreamARecord.
     """
+    records: Iterable[StreamARecord] = (
+        stream_a.snapshot_stream_a() if isinstance(stream_a, HopTee) else stream_a
+    )
     picked = [
         StreamARecord(
             header=r.header, ok=r.ok, reason=r.reason,
             pattern=copy.deepcopy(dict(r.pattern)) if r.pattern is not None else None,
         )
-        for r in stream_a
+        for r in records
         if r.header.stream_key == span.stream_key
         and span.hop_start <= r.header.hop_index <= span.hop_end
     ]

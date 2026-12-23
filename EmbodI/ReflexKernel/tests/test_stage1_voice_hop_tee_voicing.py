@@ -6,7 +6,10 @@ No hardware, no sounddevice, no AfferentBus.
 from __future__ import annotations
 
 import math
+import threading
 import time
+
+from collections import deque
 
 import numpy as np
 import pytest
@@ -19,6 +22,7 @@ from reflexkernel.perception.auditory_hop_tee import (
     FRAMING_SIDE_BY_SIDE,
     REASON_INVALID_HOP,
     REASON_TEE_OVERRUN,
+    HopRecord,
     HopTee,
     SpeechSpan,
     VirtualAuditorySimStepper,
@@ -476,3 +480,141 @@ def test_forbidden_floor_theta_and_virtual_isolation_unchanged():
     assert all(s.source == "virtual_auditory_bank" for s in vab.band_stimuli_from_pattern(p))
     src = open(tee_mod.__file__, encoding="utf-8").read()
     assert "import" in src and "afferent_bus" not in src and "AfferentBus(" not in src
+
+
+# ---------------------------------------------------------------- review follow-up: O(1) overrun state
+
+
+def _subscriber_retains_nothing_lost(sub_handle):
+    sub = sub_handle._sub
+    assert not hasattr(sub, "lost")
+    for name, val in vars(sub).items():
+        if name == "queue":
+            continue
+        if isinstance(val, (list, deque)):
+            assert not any(isinstance(v, HopRecord) for v in val), name
+        assert not isinstance(val, np.ndarray), name
+        assert not isinstance(val, HopRecord), name
+
+
+def test_thousands_of_overruns_keep_subscriber_state_constant_and_marker_exact():
+    tee = HopTee(provenance="virtual", source_path="virtual", session_id="o1", clock=Clock())
+    slow = tee.subscribe("slow", max_queue=4)
+    hop = tone(150.0, HOP)
+    n = 3004
+    for _ in range(n):
+        tee.publish_hop(hop, None)
+    sub = slow._sub
+    assert len(sub.queue) == 4
+    assert sub.lost_first_header is not None and sub.lost_first_header.hop_index == 4
+    assert sub.lost_last_hop_index == n - 1
+    assert sub.overruns == n - 4
+    _subscriber_retains_nothing_lost(slow)
+
+    recs = slow.drain()
+    assert [r.hop_index for r in recs[:4]] == [0, 1, 2, 3]
+    assert len(recs) == 5
+    m = recs[4]
+    assert m.ok is False and m.reason == REASON_TEE_OVERRUN and m.hop is None
+    assert m.header == sub.lost_first_header or m.header.hop_index == 4
+    assert (m.gap_hop_start, m.gap_hop_end) == (4, n - 1)
+    assert m.error == f"{n - 4} teed record(s) not delivered: subscriber queue full"
+    # clean reset
+    assert sub.lost_first_header is None and sub.lost_last_hop_index is None
+    assert slow.drain() == []
+
+    # subsequent overrun after reset starts a fresh range
+    for _ in range(10):
+        tee.publish_hop(hop, None)
+    recs = slow.drain()
+    assert [r.hop_index for r in recs[:4]] == [n, n + 1, n + 2, n + 3]
+    assert len(recs) == 5 and recs[4].reason == REASON_TEE_OVERRUN
+    assert (recs[4].gap_hop_start, recs[4].gap_hop_end) == (n + 4, n + 9)
+    assert recs[4].header.hop_index == n + 4
+    assert sub.lost_first_header is None and sub.lost_last_hop_index is None
+
+    spans = segment_stream_b(recs)
+    assert [s.status for s in spans] == ["no_words", "gap_interrupted"]
+
+
+def test_overrun_state_is_constant_with_gap_records_too():
+    tee = HopTee(provenance="hardware", source_path="hw:ics43434_left", clock=Clock())
+    slow = tee.subscribe("slow", max_queue=2)
+    hop = tone(150.0, HOP)
+    for i in range(2500):
+        if i % 7 == 0:
+            tee.publish_gap("INVALID_READING", "dead bus")
+        else:
+            tee.publish_hop(hop, None)
+    _subscriber_retains_nothing_lost(slow)
+    recs = slow.drain()
+    assert len(recs) == 3
+    assert (recs[2].gap_hop_start, recs[2].gap_hop_end) == (2, 2499)
+
+
+# ---------------------------------------------------------------- review follow-up: thread safety
+
+
+def test_snapshot_and_join_concurrent_with_publishing_never_raise():
+    tee = HopTee(provenance="virtual", source_path="virtual", session_id="c1")
+    hop = tone(150.0, HOP)
+    pattern = core.build_bank()
+    stop = threading.Event()
+    errors = []
+    published = [0]
+
+    def writer():
+        try:
+            while not stop.is_set():
+                if published[0] % 50 == 49:
+                    tee.publish_gap("READ_ERROR", "x")
+                else:
+                    tee.publish_hop(hop, pattern)
+                published[0] += 1
+        except Exception as e:  # pragma: no cover
+            errors.append(e)
+
+    span = SpeechSpan("virtual", "virtual", "c1", 0, 200, 0.0, 1.0, "no_words")
+
+    def reader():
+        try:
+            reads = 0
+            while not stop.is_set() or reads < 50:
+                snap = tee.snapshot_stream_a()
+                idx = [a.header.hop_index for a in snap]
+                assert idx == sorted(idx)
+                join_above_cord(span, tee)
+                join_above_cord(span, snap)
+                # direct iteration of the live deque would be the unsafe path; snapshot is safe
+                reads += 1
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=writer)] + [threading.Thread(target=reader) for _ in range(3)]
+    for t in threads:
+        t.start()
+    time.sleep(2.0)
+    stop.set()
+    for t in threads:
+        t.join(10)
+    assert errors == []
+    assert published[0] > 100
+    snap = tee.snapshot_stream_a()
+    assert len(snap) == min(published[0], tee_mod.STREAM_A_LOG_HOPS)
+    assert tee.publish_errors == 0
+
+
+def test_join_accepts_hop_tee_and_iterable_identically():
+    sim = VirtualAuditorySimStepper(session_id="jt")
+    x = harmonics(150.0, HOP * 6)
+    for i in range(6):
+        sim.step(x[i * HOP:(i + 1) * HOP])
+    span = SpeechSpan("virtual", "virtual", "jt", 1, 3, 0.0, 0.2, "no_words")
+    a = join_above_cord(span, sim.tee)
+    b = join_above_cord(span, sim.tee.snapshot_stream_a())
+    assert [r.header for r in a.stream_a] == [r.header for r in b.stream_a]
+    assert [r.header.hop_index for r in a.stream_a] == [1, 2, 3]
+    assert a.missing_hops == b.missing_hops == ()
+    snap = sim.tee.snapshot_stream_a()
+    snap.clear()
+    assert len(sim.tee.snapshot_stream_a()) == 6  # snapshot is a copy
