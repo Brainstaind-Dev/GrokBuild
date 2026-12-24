@@ -19,7 +19,7 @@ RK_ROOT = Path(__file__).resolve().parents[1]
 MAP_4CH = RK_ROOT / "configs" / "front_fsr_4ch_map.yaml"
 LIVE_4CH = RK_ROOT / "configs" / "front_fsr_4ch_live.yaml"
 DEVICE_IDS = ["i2c1:0x48:ain0", "i2c1:0x48:ain1", "i2c1:0x48:ain2", "i2c1:0x48:ain3"]
-SITES = ["torso_front", "torso_lower_front", "torso_left_flank", "torso_right_flank"]
+SITES = ["torso_front", "torso_lower_front", "torso_upper_left_chest", "torso_upper_right_chest"]
 
 
 def _make_4ch_kernel(bus):
@@ -126,7 +126,7 @@ def test_snapshot_matches_last_sense_tick_for_four_channels():
     assert by["torso_lower_front"]["raw"] == 24426
     assert by["torso_lower_front"]["in_sensations"] is True
     assert by["torso_lower_front"]["clipped"] is True
-    assert by["torso_right_flank"]["clipped"] is True
+    assert by["torso_upper_right_chest"]["clipped"] is True
     assert by["torso_front"]["residual"] == "QUIET"
     assert by["torso_front"]["rest_status"] == "WITNESSED"
     assert by["torso_front"]["in_sensations"] is False

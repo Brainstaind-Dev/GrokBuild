@@ -46,7 +46,7 @@ def _snap(seats: List[Dict[str, Any]], ts: str = "2026-12-21T04:00:00+00:00", re
     return {"ts": ts, "saddle_reachable": reachable, "seats": seats, "feel": {"feel_line": "feel: test", "source": "sensory_cortex"}}
 
 
-QUIET = [_seat("torso_front", 0, None, delivered=False), _seat("torso_right_flank", 3, None, delivered=False)]
+QUIET = [_seat("torso_front", 0, None, delivered=False), _seat("torso_upper_right_chest", 3, None, delivered=False)]
 
 
 # ---------------------------------------------------------------------------
@@ -124,7 +124,7 @@ def test_recorder_saddle_unreachable_logged_once_per_edge(tmp_path):
 
 def test_recorder_mind_turn_and_marker_schema(tmp_path):
     rec = BenchSessionRecorder(tmp_path)
-    snap = _snap([_seat("torso_left_flank", 2, 0.72, delivered=True)])
+    snap = _snap([_seat("torso_upper_left_chest", 2, 0.72, delivered=True)])
     rec.mind_turn(
         user="what do you feel?",
         reply="pressure on my left side",
@@ -142,7 +142,7 @@ def test_recorder_mind_turn_and_marker_schema(tmp_path):
     assert turn["latency_ms"] == 1234.6
     assert turn["feel_payloads"][0]["result"] == {"ok": True}
     assert turn["tool_calls"][0]["name"] == "feel"
-    assert turn["snapshot_before"]["seats"][0]["seat"] == "torso_left_flank"
+    assert turn["snapshot_before"]["seats"][0]["seat"] == "torso_upper_left_chest"
     marker = next(r for r in rows if r["t"] == "bench_marker")
     assert marker["label"] == "A2"
     assert marker["note"] == "firm press A2 — noticed?"
@@ -184,7 +184,7 @@ def test_build_snapshot_maps_saddle_shapes():
     sens = {
         "sensations": [
             {"zone": "torso_front", "intensity": 0.709, "source_features": ["fsr.0"], "temporal_quality": "sustained", "description": "Pressure at the sternum (0.71)."},
-            {"zone": "torso_right_flank", "intensity": 0.70, "source_features": ["fsr.3"], "temporal_quality": "lingering", "description": "Afterglow"},
+            {"zone": "torso_upper_right_chest", "intensity": 0.70, "source_features": ["fsr.3"], "temporal_quality": "lingering", "description": "Afterglow"},
             {"zone": "whole_body", "intensity": 0.04, "source_features": ["contact_intensity"], "category": "other"},
         ]
     }
@@ -198,13 +198,13 @@ def test_build_snapshot_maps_saddle_shapes():
     }
     snap = build_snapshot(sens, exp)
     seats = {s["seat"]: s for s in snap["seats"]}
-    assert set(seats) == {"torso_front", "torso_lower_front", "torso_left_flank", "torso_right_flank"}
+    assert set(seats) == {"torso_front", "torso_lower_front", "torso_upper_left_chest", "torso_upper_right_chest"}
     assert seats["torso_front"]["in_sensations"] and seats["torso_front"]["in_feel"]
     assert seats["torso_front"]["channel"] == 0
     assert seats["torso_front"]["feel_zone"] == 0.709
-    assert seats["torso_right_flank"]["lingering"] is True
-    assert seats["torso_left_flank"]["in_sensations"] is False
-    assert seats["torso_left_flank"]["intensity"] is None
+    assert seats["torso_upper_right_chest"]["lingering"] is True
+    assert seats["torso_upper_left_chest"]["in_sensations"] is False
+    assert seats["torso_upper_left_chest"]["intensity"] is None
     assert [o["zone"] for o in snap["other_sensations"]] == ["whole_body"]
     assert snap["feel"]["feel_line"] == "feel: torso_front=0.71"
     assert [s["channel"] for s in snap["seats"]] == [0, 1, 2, 3]
@@ -234,23 +234,23 @@ def _write_session(path: Path) -> None:
         {"t": "session_start", "ts": "2026-12-21T04:00:00+00:00", "backend": "saddle", "model": "grok-x", "saddle_url": "http://127.0.0.1:8000", "poll_hz": 4.5},
         {"t": "signal_sample", "ts": "2026-12-21T04:00:00+00:00", "reason": "start", "seats": [
             _seat("torso_front", 0, None, delivered=False),
-            _seat("torso_right_flank", 3, 0.15, delivered=True),
+            _seat("torso_upper_right_chest", 3, 0.15, delivered=True),
         ]},
         {"t": "signal_sample", "ts": "2026-12-21T04:00:02+00:00", "reason": "change", "changed": ["torso_front"], "seats": [
             _seat("torso_front", 0, 0.69, delivered=True, raw_counts=22612),
-            _seat("torso_right_flank", 3, 0.15, delivered=True),
+            _seat("torso_upper_right_chest", 3, 0.15, delivered=True),
         ]},
         {"t": "bench_marker", "ts": "2026-12-21T04:00:03+00:00", "label": "", "note": "firm press A0 — noticed?", "snapshot": {"seats": [_seat("torso_front", 0, 0.69, delivered=True)], "feel": {"feel_line": "feel: torso_front=0.69"}}},
         {"t": "signal_sample", "ts": "2026-12-21T04:00:04+00:00", "reason": "change", "seats": [
             _seat("torso_front", 0, 0.70, delivered=True, raw_counts=22810, clipped=True),
-            _seat("torso_right_flank", 3, 0.16, delivered=True),
+            _seat("torso_upper_right_chest", 3, 0.16, delivered=True),
         ]},
         {"t": "mind_turn", "ts": "2026-12-21T04:00:05+00:00", "user": "Do you feel anything?", "reply": "Yes, a press at my sternum.", "latency_ms": 1830.0,
          "feel_payloads": [{"via": "backend.feel", "result": {"experience": {"salient_sensations": [{"zone": "torso_front", "intensity": 0.7}]}}}],
          "tool_calls": [], "snapshot_before": {"seats": [_seat("torso_front", 0, 0.70, delivered=True)]}},
         {"t": "signal_sample", "ts": "2026-12-21T04:00:06+00:00", "reason": "change", "seats": [
             _seat("torso_front", 0, 0.65, delivered=True, lingering=True),
-            _seat("torso_right_flank", 3, 0.16, delivered=True),
+            _seat("torso_upper_right_chest", 3, 0.16, delivered=True),
         ]},
         {"t": "session_end", "ts": "2026-12-21T04:01:30+00:00"},
     ]
@@ -328,12 +328,12 @@ class FakeReader:
         if path == "/api/v1/sensations":
             sens = []
             if self.pressed:
-                sens.append({"zone": "torso_left_flank", "intensity": 0.72, "source_features": ["fsr.2"], "temporal_quality": "sustained", "description": "Pressure at the left flank (0.72)."})
+                sens.append({"zone": "torso_upper_left_chest", "intensity": 0.72, "source_features": ["fsr.2"], "temporal_quality": "sustained", "description": "Pressure at the upper-left chest (0.72)."})
             return {"detail_level": "normal", "sensations": sens, "state_summary": {}}
         if path == "/api/v1/experience":
             assert query == {"force": "false"}
-            sal = [{"zone": "torso_left_flank", "intensity": 0.72}] if self.pressed else []
-            return {"ok": True, "source": "sensory_cortex", "experience": {"salient_sensations": sal, "activation_pattern": {"zones": {"torso_left_flank": 0.72 if self.pressed else 0.0}, "meta": {"feel_line": "feel: torso_left_flank=0.72"}}}}
+            sal = [{"zone": "torso_upper_left_chest", "intensity": 0.72}] if self.pressed else []
+            return {"ok": True, "source": "sensory_cortex", "experience": {"salient_sensations": sal, "activation_pattern": {"zones": {"torso_upper_left_chest": 0.72 if self.pressed else 0.0}, "meta": {"feel_line": "feel: torso_upper_left_chest=0.72"}}}}
         raise AssertionError(path)
 
     def reachable(self):
@@ -344,7 +344,7 @@ class FakeBackend:
     name = "fake"
 
     def feel(self, force: bool = False) -> Dict[str, Any]:
-        return {"ok": True, "force": force, "experience": {"salient_sensations": [{"zone": "torso_left_flank", "intensity": 0.72}]}}
+        return {"ok": True, "force": force, "experience": {"salient_sensations": [{"zone": "torso_upper_left_chest", "intensity": 0.72}]}}
 
 
 class FakeRegistry:
@@ -352,7 +352,7 @@ class FakeRegistry:
         self.backend = backend
 
     def dispatch(self, name: str, arguments: Any = None) -> str:
-        return json.dumps({"ok": True, "feel_line": "feel: torso_left_flank=0.72"})
+        return json.dumps({"ok": True, "feel_line": "feel: torso_upper_left_chest=0.72"})
 
 
 class FakeAgent:
@@ -368,7 +368,7 @@ class FakeAgent:
         self.backend.feel(force=False)  # auto-prepend feel
         self.registry.dispatch("feel", {"force": True})
         time.sleep(0.01)
-        return f"heard: {text}; left flank pressure"
+        return f"heard: {text}; upper-left chest pressure"
 
 
 @pytest.fixture
@@ -409,9 +409,9 @@ def test_telemetry_read_only_snapshot(bench):
     client, _, _, _, reader = bench
     j = client.get("/bench/telemetry").json()
     seats = {s["seat"]: s for s in j["seats"]}
-    assert seats["torso_left_flank"]["in_sensations"] is True
+    assert seats["torso_upper_left_chest"]["in_sensations"] is True
     assert seats["torso_front"]["in_sensations"] is False
-    assert j["feel"]["feel_line"] == "feel: torso_left_flank=0.72"
+    assert j["feel"]["feel_line"] == "feel: torso_upper_left_chest=0.72"
     assert set(reader.calls) <= {"/health", "/api/v1/sensations", "/api/v1/experience", "/api/v1/afferent/snapshot"}
 
 
@@ -437,9 +437,9 @@ def test_chat_records_mind_turn(bench):
     assert r.status_code == 200
     j = r.json()
     assert j["ok"] is True
-    assert j["reply"] == "heard: Do you feel my hand?; left flank pressure"
+    assert j["reply"] == "heard: Do you feel my hand?; upper-left chest pressure"
     assert j["latency_ms"] >= 10.0
-    assert j["feel_payloads"][0]["result"]["experience"]["salient_sensations"][0]["zone"] == "torso_left_flank"
+    assert j["feel_payloads"][0]["result"]["experience"]["salient_sensations"][0]["zone"] == "torso_upper_left_chest"
     assert j["tool_calls"][0]["name"] == "feel"
     assert agent.turns == ["Do you feel my hand?"]
     # wrappers restored
@@ -485,7 +485,7 @@ def test_marker_records_concurrent_snapshot(bench):
     m = next(x for x in _read_jsonl(rec.path) if x["t"] == "bench_marker")
     assert m["note"] == "firm press A2 — noticed?"
     seats = {s["seat"]: s for s in m["snapshot"]["seats"]}
-    assert seats["torso_left_flank"]["intensity"] == 0.72
+    assert seats["torso_upper_left_chest"]["intensity"] == 0.72
     assert client.post("/bench/marker", json={}).status_code == 400
 
 
@@ -593,7 +593,7 @@ class SnapshotReader(FakeReader):
         self.calls.append(path)
         pressed = self.pressed
         seats = []
-        for ch, name in enumerate(["torso_front", "torso_lower_front", "torso_left_flank", "torso_right_flank"]):
+        for ch, name in enumerate(["torso_front", "torso_lower_front", "torso_upper_left_chest", "torso_upper_right_chest"]):
             hit = pressed and ch == 2
             seats.append({
                 "seat": name,
@@ -616,7 +616,7 @@ class SnapshotReader(FakeReader):
             "tick": 42,
             "seats": seats,
             "sensations": [],
-            "feel": {"source": "sensory_cortex", "feel_line": "feel: torso_left_flank=0.73", "zones": {"torso_left_flank": 0.7287}, "salient": [{"zone": "torso_left_flank", "intensity": 0.7287}] if pressed else []},
+            "feel": {"source": "sensory_cortex", "feel_line": "feel: torso_upper_left_chest=0.73", "zones": {"torso_upper_left_chest": 0.7287}, "salient": [{"zone": "torso_upper_left_chest", "intensity": 0.7287}] if pressed else []},
         }
 
 
@@ -627,7 +627,7 @@ def test_poller_prefers_afferent_snapshot_single_get():
     assert reader.calls == ["/api/v1/afferent/snapshot"]
     assert snap["telemetry_source"] == "afferent_snapshot"
     seats = {s["seat"]: s for s in snap["seats"]}
-    a2 = seats["torso_left_flank"]
+    a2 = seats["torso_upper_left_chest"]
     assert a2["raw_counts"] == 23874
     assert a2["state"] == "PRESENT"
     assert a2["rest_status"] == "WITNESSED"
@@ -686,7 +686,7 @@ def test_snapshot_fields_reach_sse_jsonl_and_digest(tmp_path):
                     break
         data_line = next(line for line in buf.splitlines() if line.startswith("data: "))
         sse = json.loads(data_line[len("data: "):])
-        a2 = {s["seat"]: s for s in sse["seats"]}["torso_left_flank"]
+        a2 = {s["seat"]: s for s in sse["seats"]}["torso_upper_left_chest"]
         assert (a2["raw_counts"], a2["state"], a2["rest_status"], a2["clipped"]) == (23874, "PRESENT", "WITNESSED", True)
         client.post("/bench/marker", json={"note": "press A2"})
         # release -> QUIET, raw back to rest
@@ -695,24 +695,24 @@ def test_snapshot_fields_reach_sse_jsonl_and_digest(tmp_path):
     rec.close()
     rows = _read_jsonl(rec.path)
     samples = [x for x in rows if x["t"] == "signal_sample"]
-    first = {s["seat"]: s for s in samples[0]["seats"]}["torso_left_flank"]
+    first = {s["seat"]: s for s in samples[0]["seats"]}["torso_upper_left_chest"]
     assert (first["raw_counts"], first["state"], first["rest_status"], first["clipped"]) == (23874, "PRESENT", "WITNESSED", True)
-    last = {s["seat"]: s for s in samples[-1]["seats"]}["torso_left_flank"]
+    last = {s["seat"]: s for s in samples[-1]["seats"]}["torso_upper_left_chest"]
     assert (last["raw_counts"], last["state"], last["clipped"]) == (-8, "QUIET", False)
     marker = next(x for x in rows if x["t"] == "bench_marker")
-    assert {s["seat"]: s for s in marker["snapshot"]["seats"]}["torso_left_flank"]["raw_counts"] == 23874
+    assert {s["seat"]: s for s in marker["snapshot"]["seats"]}["torso_upper_left_chest"]["raw_counts"] == 23874
     md = render_markdown(load_records(rec.path), source=str(rec.path))
     assert "| Seat | Ch | Delivered samples | PRESENT samples | Rest status |" in md
-    assert "| torso_left_flank | A2 | 1/2 | 1 | WITNESSED |" in md
+    assert "| torso_upper_left_chest | A2 | 1/2 | 1 | WITNESSED |" in md
     assert "23874" in md
     assert "clipped" in md
 
 
 def test_recorder_logs_raw_change_with_same_intensity(tmp_path):
     rec = BenchSessionRecorder(tmp_path, heartbeat_sec=100.0)
-    base = _seat("torso_right_flank", 3, 0.0, delivered=False, raw_counts=4500, state="QUIET")
+    base = _seat("torso_upper_right_chest", 3, 0.0, delivered=False, raw_counts=4500, state="QUIET")
     assert rec.observe_signal(_snap([base]), now_mono=0.0) == "start"
-    drift = _seat("torso_right_flank", 3, 0.0, delivered=False, raw_counts=5200, state="QUIET")
+    drift = _seat("torso_upper_right_chest", 3, 0.0, delivered=False, raw_counts=5200, state="QUIET")
     assert rec.observe_signal(_snap([drift]), now_mono=0.2) == "change"
     rec.close()
 

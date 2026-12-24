@@ -21,15 +21,15 @@ entries:
   - device_id: "i2c1:0x48:ain2"
     organ_class: touch
     stub_id: hardware_pad
-    body_site: torso_left_flank
+    body_site: torso_upper_left_chest
     approved_by: human
     approved_at: "2026-12-20"
-    notes: "Pad 3 — Embodi's left flank (ADS1115 #1 AIN2, config 0xE383)"
+    notes: "Pad 3 — Embodi's upper-left chest (ADS1115 #1 AIN2, config 0xE383)"
 
   - device_id: "i2c1:0x48:ain3"
     organ_class: touch
     stub_id: hardware_pad
-    body_site: torso_right_flank
+    body_site: torso_upper_right_chest
     approved_by: human
     approved_at: "2026-12-20"
-    notes: "Pad 4 — Embodi's right flank (ADS1115 #1 AIN3, config 0xF383)"
+    notes: "Pad 4 — Embodi's upper-right chest (ADS1115 #1 AIN3, config 0xF383)"

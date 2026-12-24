@@ -53,8 +53,8 @@ from reflexkernel.perception.rest_sitting import describe_sitting  # noqa: E402
 SITES: Tuple[str, str, str, str] = (
     "torso_front",
     "torso_lower_front",
-    "torso_left_flank",
-    "torso_right_flank",
+    "torso_upper_left_chest",
+    "torso_upper_right_chest",
 )
 DEVICE_IDS: Tuple[str, str, str, str] = (
     "i2c1:0x48:ain0",
@@ -67,14 +67,14 @@ DEVICE_IDS: Tuple[str, str, str, str] = (
 WITNESSED_REST_COUNTS: Tuple[Tuple[int, ...], ...] = (
     (-14, -8, -8, -3),  # A0 torso_front (med -8.0)
     (-11, -8, -8, -5),  # A1 torso_lower_front (med -8.0)
-    (-13, -8, -8, -3),  # A2 torso_left_flank (med -8.0)
-    (-10, -8, -7, -5),  # A3 torso_right_flank (med -7.5)
+    (-13, -8, -8, -3),  # A2 torso_upper_left_chest (med -8.0)
+    (-10, -8, -7, -5),  # A3 torso_upper_right_chest (med -7.5)
 )
 WITNESSED_PRESS_COUNTS: Tuple[Tuple[int, ...], ...] = (
     (23230, 23234, 23235, 23247),  # A0 torso_front (med 23234.5)
     (24412, 24426, 24426, 24439),  # A1 torso_lower_front (med 24426.0)
-    (24359, 24374, 24374, 24398),  # A2 torso_left_flank (med 24374.0)
-    (23638, 23672, 23672, 23716),  # A3 torso_right_flank (med 23672.0)
+    (24359, 24374, 24374, 24398),  # A2 torso_upper_left_chest (med 24374.0)
+    (23638, 23672, 23672, 23716),  # A3 torso_upper_right_chest (med 23672.0)
 )
 
 
@@ -258,8 +258,8 @@ def run_dry_run(port: int) -> int:
             ("rest", [-8, -8, -8, -7], None),
             ("pad1_torso_front", [23234, -8, -8, -7], "torso_front"),
             ("pad2_torso_lower_front", [-8, 24426, -8, -7], "torso_lower_front"),
-            ("pad3_torso_left_flank", [-8, -8, 24374, -7], "torso_left_flank"),
-            ("pad4_torso_right_flank", [-8, -8, -8, 23672], "torso_right_flank"),
+            ("pad3_torso_upper_left_chest", [-8, -8, 24374, -7], "torso_upper_left_chest"),
+            ("pad4_torso_upper_right_chest", [-8, -8, -8, 23672], "torso_upper_right_chest"),
         ]
 
         for label, counts, expected_site in phases:

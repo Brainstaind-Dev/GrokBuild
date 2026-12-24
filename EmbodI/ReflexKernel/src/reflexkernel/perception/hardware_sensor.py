@@ -26,15 +26,15 @@ from .rest_sitting import RestSitting, RestTexture
 DEFAULT_FSR_SITES_4CH: Tuple[str, str, str, str] = (
     "torso_front",
     "torso_lower_front",
-    "torso_left_flank",
-    "torso_right_flank",
+    "torso_upper_left_chest",
+    "torso_upper_right_chest",
 )
 
 _SITE_LABELS: Dict[str, str] = {
     "torso_front": "the sternum",
     "torso_lower_front": "below the sternum",
-    "torso_left_flank": "the left flank",
-    "torso_right_flank": "the right flank",
+    "torso_upper_left_chest": "the upper-left chest",
+    "torso_upper_right_chest": "the upper-right chest",
 }
 
 
