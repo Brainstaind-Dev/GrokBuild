@@ -44,8 +44,8 @@ INDEX_HTML = _HERE / "index.html"
 DEFAULT_SEATS: Tuple[Tuple[str, int], ...] = (
     ("torso_front", 0),
     ("torso_lower_front", 1),
-    ("torso_left_flank", 2),
-    ("torso_right_flank", 3),
+    ("torso_upper_left_chest", 2),
+    ("torso_upper_right_chest", 3),
 )
 
 _FSR_FEATURE = re.compile(r"^fsr\.(\d+)$")

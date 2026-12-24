@@ -40,8 +40,8 @@ DEVICE_IDS = [
 SITES = [
     "torso_front",
     "torso_lower_front",
-    "torso_left_flank",
-    "torso_right_flank",
+    "torso_upper_left_chest",
+    "torso_upper_right_chest",
 ]
 
 
@@ -176,7 +176,7 @@ def test_per_channel_fault_isolation_non_number_and_read_error():
     assert recs[3].state is ResidualState.PRESENT
 
     zones = [s.zone for s in kernel.get_last_sensations()]
-    assert zones == ["torso_front", "torso_right_flank"]
+    assert zones == ["torso_front", "torso_upper_right_chest"]
 
     # +/-inf on channel 2 also INVALID_READING
     bus.set_channel(2, float("inf"))

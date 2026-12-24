@@ -17,8 +17,8 @@ perception:
     fsr_sites:
       - torso_front
       - torso_lower_front
-      - torso_left_flank
-      - torso_right_flank
+      - torso_upper_left_chest
+      - torso_upper_right_chest
     i2c_bus: 1
     i2c_address: 0x48
   afferent:
