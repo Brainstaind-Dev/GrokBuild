@@ -99,7 +99,7 @@ def test_empty_physical_seat_does_not_accept_virtual_theater():
     phys = [_warmth("torso_front", 0.4, "Afterglow at the sternum")]
     merged = merge_feel_cache(phys, virt, max_count=3, physical_seat=True)
     assert merged[0] is phys[0]
-    assert len(merged) == 2  # physical present: virtual may pad remaining slots
+    assert merged == phys  # live physical seat: virtual theater never pads, even while a pad is felt
 
 
 def test_sim_only_empty_physical_still_allows_virtual():
