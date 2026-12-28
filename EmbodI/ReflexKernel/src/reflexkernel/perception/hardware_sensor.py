@@ -92,6 +92,9 @@ class HardwareSensor(Sensor):
 
         self._backend: Any = None
         self._map_owned = False
+        # H-ag: sites held out on this seat. Each held-out lane records NOT_THERE /
+        # NOT_ENUMERATED (not delivered) while its neighbors keep reading normally.
+        self._held_out_sites: Tuple[str, ...] = ()
         self._feel_cache: Optional[Callable[[List[Any]], None]] = None
         force_fsr = c.get("force_fsr")
         if force_fsr is not None:
@@ -158,6 +161,14 @@ class HardwareSensor(Sensor):
     def bind_backend(self, backend: Any) -> None:
         """Pad-Read: HardwareSensorReader (fake bus or live chip). Same read_all() shape as Virtual."""
         self._backend = backend
+
+    def set_held_out_sites(self, sites: Optional[Sequence[str]]) -> None:
+        """H-ag: mark body sites held out (per-site). Empty/None releases all."""
+        self._held_out_sites = tuple(str(x) for x in (sites or []) if str(x).strip())
+
+    @property
+    def held_out_sites(self) -> Tuple[str, ...]:
+        return self._held_out_sites
 
     def set_map_owned(self, owned: bool) -> None:
         """PR1: map owns this site. Gone must not resurrect force_raw as flesh."""
@@ -286,6 +297,12 @@ class HardwareSensor(Sensor):
             glow = self._advance_afterglow(fast, now)
             if why is None:
                 why = _channel0_fault(raw)
+            if self._fsr_sites[0] in self._held_out_sites:
+                why = ResidualReason.NOT_ENUMERATED
+                fast = 0.0
+                self._afterglow = 0.0
+                glow = 0.0
+                raw = None
             self._last_records = self._build_records(now, why, fast, glow, raw)
             if not raw and glow <= self._fsr_threshold:
                 if self._feel_cache is not None:
@@ -327,6 +344,9 @@ class HardwareSensor(Sensor):
 
             for ch in range(self._fsr_channels):
                 ch_why = bus_why if bus_why is not None else _channel_fault(raw, ch)
+                held = self._fsr_sites[ch] in self._held_out_sites
+                if held:
+                    ch_why = ResidualReason.NOT_ENUMERATED  # held out: not delivered on its own lane
                 ch_whys.append(ch_why)
                 if ch_why is None and isinstance(fsr_raw, (list, tuple)) and ch < len(fsr_raw):
                     u = fsr_to_unit(fsr_raw[ch])
@@ -334,6 +354,8 @@ class HardwareSensor(Sensor):
                 else:
                     fast_ch = 0.0
                 fasts.append(fast_ch)
+                if held:
+                    self._afterglows[ch] = 0.0  # a held-out pad does not linger as felt presence
                 glows.append(self._advance_afterglow_ch(ch, fast_ch, now))
 
             self._last_records = self._build_records_multi(now, ch_whys, fasts, glows, raw)

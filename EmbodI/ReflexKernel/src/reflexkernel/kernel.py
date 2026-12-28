@@ -119,14 +119,10 @@ class ReflexKernel:
         except Exception as e:
             self.logger.warning("Vision sensor unavailable: %s", e)
 
-        try:
-            if "audio" in self.cfg.perception.enabled_sensors:
-                from .perception.audio import AudioSensor  # type: ignore
-
-                registry.register("audio", AudioSensor(self.cfg.perception.audio))
-                self.logger.info("Audio sensor registered")
-        except Exception as e:
-            self.logger.warning("Audio sensor unavailable: %s", e)
+        # H-ah: legacy AudioSensor is no longer registered on the kernel. Its second
+        # __init__ made it inert, and the ICS-43434 ears are identity/topology only on
+        # AfferentBus (organ_class="auditory"); sound itself stays on the auditory bank path.
+        # The class remains importable from reflexkernel.perception.audio for older callers.
 
         # Tick-Door A: HardwareSensor on the tick (fail_open).
         # Pad-Read B: bind HardwareSensorReader; connect is honest (ACK or stay disconnected).
@@ -180,11 +176,27 @@ class ReflexKernel:
                 def _sink(ev):
                     _log_aff(self.logger, ev)
 
+                poll_interval_s = (
+                    5.0 if aff_cfg is None else float(getattr(aff_cfg, "poll_interval_s", 5.0))
+                )
+                allow_fixture = (
+                    False if aff_cfg is None else bool(getattr(aff_cfg, "allow_fixture_fallback", False))
+                )
+                held_out = [] if aff_cfg is None else list(getattr(aff_cfg, "held_out_sites", []) or [])
                 self.afferent = AfferentBus(
                     map_path=map_path,
                     fail_open=fail_open,
                     log=_sink,
+                    poll_interval_s=poll_interval_s,
+                    allow_fixture_fallback=allow_fixture,
+                    held_out_sites=held_out,
                 )
+                # H-af: bind the kernel's own reader as the live pad reader, but only when it
+                # actually connected to a chip. A reader that never ACKed is not live flesh,
+                # and dry/fixture configs keep their explicit opt-in path.
+                live_reader = getattr(self, "_hardware_reader", None)
+                if live_reader is not None and bool(getattr(live_reader, "connected", False)):
+                    self.afferent.bind_live_reader("hardware_pad", live_reader)
                 self.logger.info(
                     "AfferentBus D0 attached (map=%s, fail_open=%s, not a Sensor)",
                     map_path,
@@ -253,6 +265,18 @@ class ReflexKernel:
             hs.bind_backend(wrapped)
         elif owned:
             hs.bind_backend(None)
+        # H-ag: per-site holdout / not-ready lanes. Only sites the map owns are gated here;
+        # an unmapped seat keeps its legacy behavior. One held-out pad never unbinds the rest.
+        if hasattr(hs, "set_held_out_sites"):
+            held: List[str] = []
+            if owned and hasattr(bus, "site_readiness"):
+                for site in sites:
+                    if not bus.site_map_owned(site):
+                        continue
+                    r = bus.site_readiness(site)
+                    if r.get("held_out") or (wrapped is not None and not r.get("ready")):
+                        held.append(site)
+            hs.set_held_out_sites(held)
 
     def start(self) -> None:
         """Start background elements (sensors that need threads, viz, etc.)."""

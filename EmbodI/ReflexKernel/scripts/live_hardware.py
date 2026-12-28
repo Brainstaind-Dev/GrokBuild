@@ -135,7 +135,7 @@ def bind_live_hardware(kernel: Any, cfg: Any) -> List[str]:
     proven._seed_witnessed_sittings(hs)
 
     # Apply the wrap now so the seat backend is the live reader before the first tick.
-    kernel.afferent.poll()
+    kernel.afferent.poll(force=True)
     kernel._apply_afferent_wrap()
     if getattr(hs, "_backend", None) is not reader:
         raise LiveHardwareError(

@@ -50,6 +50,13 @@ class AfferentConfig(BaseModel):
     enabled: bool = True
     fail_open: bool = True
     map_path: Optional[str] = None  # default: configs/afferent_map.yaml beside this package
+    # H-ag: topology poll cadence, decoupled from the kernel tick. 0 = poll every tick.
+    # Default is a placeholder; the exact cadence stays on Bob's pen.
+    poll_interval_s: float = 5.0
+    # H-af: test-only opt-in for the PR1 FixturePadBus. Default False: no silent fixture on live seats.
+    allow_fixture_fallback: bool = False
+    # H-ag: body sites held out per site (e.g. ["torso_upper_right_chest"]). Neighbors stay live.
+    held_out_sites: List[str] = Field(default_factory=list)
 
 
 class HardwarePerceptionConfig(BaseModel):
