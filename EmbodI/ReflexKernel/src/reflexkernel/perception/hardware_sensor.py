@@ -708,17 +708,70 @@ def merge_feel_cache(
 ) -> List[Any]:
     """Physical Tick-Door / Pad-Read first; virtual fills remaining slots.
 
-    When physical_seat is True and physical is empty (present@0 / gone /
-    fail_open with no afterglow), do not costume emptiness with virtual warmth.
+    When physical_seat is True, return only the physical sensations (empty when
+    present@0 / gone / fail_open with no afterglow): never costume a live
+    hardware seat with virtual warmth or ambient filler.
     Sim-only (no hardware seat) still uses virtual. No twin.
     """
     n = max(0, int(max_count))
     phys = list(physical or [])
-    if physical_seat and not phys:
-        return []
+    if physical_seat:
+        # Live physical seat: only real wired senses reach feel(). Virtual theater
+        # (synthetic ambient_temp/body_temp breeze, whole_body filler) never pads
+        # the cache, whether the pads are quiet, pressed, or lingering.
+        return phys[:n]
     merged: List[Any] = list(phys)
     for s in virtual or []:
         if len(merged) >= n:
             break
         merged.append(s)
     return merged[:n]
+
+
+def physical_body_state(kernel: Any, detail_level: str = "normal") -> Dict[str, Any]:
+    """Body summary for a live physical seat, built only from physical feel-cache sensations.
+
+    Never carries virtual theater fields (environmental_temp, whole_body breeze).
+    Empty sensations give an honest "none" contact with no dominant sensation.
+    """
+    raw = []
+    if hasattr(kernel, "get_last_sensations"):
+        raw = list(kernel.get_last_sensations() or [])
+    items: List[Dict[str, Any]] = []
+    for s in raw:
+        if hasattr(s, "to_dict"):
+            items.append(s.to_dict())
+        elif isinstance(s, dict):
+            items.append(dict(s))
+    items = [d for d in items if any(str(f).startswith("fsr") for f in (d.get("source_features") or []))]
+
+    def _f(d: Dict[str, Any], key: str) -> float:
+        try:
+            return float(d.get(key) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    out: Dict[str, Any] = {
+        "arousal_estimate": 0.0,
+        "valence_estimate": 0.0,
+        "contact_state": "none",
+        "dominant_sensation": None,
+        "dominant_zone": None,
+        "environmental_temp": None,
+        "active_sensations": [],
+        "detail_level": detail_level,
+    }
+    try:
+        ctx = (kernel.get_state() or {}).get("context") or {}
+        out["arousal_estimate"] = round(float(ctx.get("arousal", 0.0) or 0.0), 3)
+        out["valence_estimate"] = round(float(ctx.get("valence", 0.0) or 0.0), 3)
+    except Exception:
+        pass
+    if items:
+        top = max(items, key=lambda d: _f(d, "intensity"))
+        out["arousal_estimate"] = round(max(out["arousal_estimate"], max(_f(d, "arousal_contribution") for d in items)), 3)
+        out["contact_state"] = "multiple" if len(items) > 1 else "light"
+        out["dominant_sensation"] = top.get("description")
+        out["dominant_zone"] = top.get("zone")
+        out["active_sensations"] = [str(d.get("description") or "") for d in items[:3]]
+    return out

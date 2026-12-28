@@ -88,6 +88,22 @@ class PythonAPI:
         """
         dl = DetailLevel(detail_level) if detail_level in ("normal", "enhanced", "diagnostic") else DetailLevel.NORMAL
         sim = self.ensure_virtual_sim()
+        from ..perception.hardware_sensor import physical_seat_active as _seat_active
+
+        if _seat_active(self.kernel):
+            # Live physical seat: tick without virtual theater extras; feel() gets only
+            # the physical sensations the hardware poll wrote to the feel-cache.
+            for _ in range(max(1, steps)):
+                self.kernel.step()
+            self.kernel.set_last_abstraction(None)
+            out_list = []
+            for s in list(self.kernel.get_last_sensations() or []):
+                if hasattr(s, "to_dict"):
+                    out_list.append(s.to_dict())
+                elif isinstance(s, dict):
+                    out_list.append(s)
+            return out_list
+
         last_out = None
         for _ in range(max(1, steps)):
             raw = sim.read_all()
@@ -126,6 +142,14 @@ class PythonAPI:
         Uses the shared sim + last drive when present (One-Body). Does not mint a twin.
         """
         dl = DetailLevel(detail_level) if detail_level in ("normal", "enhanced", "diagnostic") else DetailLevel.NORMAL
+        from ..perception.hardware_sensor import physical_seat_active as _seat_active
+
+        if _seat_active(self.kernel):
+            # Live physical seat: no virtual body summary (synthetic environmental_temp /
+            # whole_body breeze). Report only what the physical sensations say.
+            from ..perception.hardware_sensor import physical_body_state
+
+            return physical_body_state(self.kernel, dl.value)
         sim = self.ensure_virtual_sim()
         raw = sim.read_all()
         out: AbstractionOutput = sim.process(raw, detail_level=dl)

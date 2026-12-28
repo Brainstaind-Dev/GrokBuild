@@ -38,6 +38,23 @@ def _sensations_to_dicts(sensations: Sequence[Any]) -> List[Dict[str, Any]]:
     return out
 
 
+def _physical_seat_registered(kernel: Any) -> bool:
+    """True when the Tick-Door HardwareSensor is on the kernel's live registry."""
+    try:
+        from reflexkernel.perception.hardware_sensor import physical_seat_active
+
+        return bool(physical_seat_active(kernel))
+    except Exception:
+        perc = getattr(kernel, "perception", None)
+        getter = getattr(perc, "get", None)
+        if not callable(getter):
+            return False
+        try:
+            return getter("hardware") is not None
+        except Exception:
+            return False
+
+
 def _reflex_kinds(state: Dict[str, Any]) -> List[str]:
     kinds: List[str] = []
     for a in state.get("last_actions") or []:
@@ -126,6 +143,11 @@ def from_kernel(
 
     patterns = list(context.get("active_patterns") or [])
     reflex = _reflex_kinds(state)
+    if _physical_seat_registered(kernel):
+        # Live physical seat: the "autonomic" primitive is background *simulated*
+        # physiology (no respiration / heart sensor is wired). Keep it out of the
+        # felt package so feel() never reports synthetic breath_depth.
+        reflex = [k for k in reflex if k.lower() != "autonomic"]
 
     contact = str(body.get("contact_state", "none")).lower()
     new_contact = contact not in ("", "none", "null")
@@ -271,7 +293,11 @@ def drive_shared_sim(
             last_out = None
             break
 
-        if feed_kernel and last_out is not None and hasattr(kernel, "step"):
+        seat_now = _physical_seat_registered(kernel)
+        if seat_now and hasattr(kernel, "step"):
+            # Live physical seat: never feed virtual theater stimuli into the kernel.
+            kernel.step()
+        elif feed_kernel and last_out is not None and hasattr(kernel, "step"):
             stim_dicts = (
                 last_out.to_stimuli() if hasattr(last_out, "to_stimuli") else []
             )
@@ -327,7 +353,9 @@ def drive_shared_sim(
         pass
 
     body = {}
-    if getattr(last_out, "state_summary", None) is not None:
+    if _physical_seat_registered(kernel):
+        body = {}  # virtual body summary is not a wired sense on a live physical seat
+    elif getattr(last_out, "state_summary", None) is not None:
         summary = last_out.state_summary
         body = summary.to_dict() if hasattr(summary, "to_dict") else dict(summary)
 

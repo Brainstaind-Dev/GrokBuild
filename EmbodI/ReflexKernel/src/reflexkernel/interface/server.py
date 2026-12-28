@@ -348,7 +348,22 @@ def create_app(
         Kernel.step always runs so Pad-Read / Tick-Door can write feel-cache.
         Virtual sensations fill remaining slots; they must not clobber a live physical hold.
         """
+        from ..perception.hardware_sensor import physical_seat_active
+
         last_out = None
+        if physical_seat_active(kernel):
+            # Live physical seat (e.g. --live touch-only FSR): the virtual theater is
+            # not wired to anything. Tick the body without synthetic extras so virtual
+            # ambient_temp/body_temp, motion and body_state_summary never drive the
+            # kernel's reflexes (autonomic -> breath_depth) or felt state.
+            for _ in range(max(1, num_steps)):
+                kernel.step()
+            # The hardware poll inside kernel.step already wrote only physical
+            # sensations to the feel-cache; nothing virtual is merged in.
+            if hasattr(kernel, "set_last_abstraction"):
+                kernel.set_last_abstraction(None)
+            _feed_cortex(None)
+            return None
         for _ in range(max(1, num_steps)):
             raw = virtual_sim.read_all()
             out: AbstractionOutput = virtual_sim.process(raw)
@@ -625,8 +640,13 @@ def create_app(
                 out = getattr(kernel, "get_last_abstraction", lambda: None)()
             _n_cached = len(kernel.get_last_sensations()) if hasattr(kernel, "get_last_sensations") else 0
             sensations = _feel_cache_dicts(max(3, _n_cached))
-            summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
-            summary["detail_level"] = dl.value
+            from ..perception.hardware_sensor import physical_body_state, physical_seat_active
+
+            if physical_seat_active(kernel):
+                summary = physical_body_state(kernel, dl.value)
+            else:
+                summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
+                summary["detail_level"] = dl.value
             resp = StateResponse(**state)
             resp.sensations = sensations
             resp.state_summary = summary
@@ -657,8 +677,13 @@ def create_app(
                 out = getattr(kernel, "get_last_abstraction", lambda: None)()
             _n_cached = len(kernel.get_last_sensations()) if hasattr(kernel, "get_last_sensations") else 0
             sensations = _feel_cache_dicts(max(3, _n_cached))
-            summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
-            summary["detail_level"] = dl.value
+            from ..perception.hardware_sensor import physical_body_state, physical_seat_active
+
+            if physical_seat_active(kernel):
+                summary = physical_body_state(kernel, dl.value)
+            else:
+                summary = out.state_summary.to_dict() if out is not None and out.state_summary else {}
+                summary["detail_level"] = dl.value
             return SensationsResponse(detail_level=dl.value, sensations=sensations, state_summary=summary)
 
     @app.get("/api/v1/experience", tags=["Cortex"])

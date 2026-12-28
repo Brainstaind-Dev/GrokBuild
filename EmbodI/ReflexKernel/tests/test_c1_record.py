@@ -418,6 +418,20 @@ def _canon(x: Any) -> str:
     return json.dumps(x, sort_keys=True)
 
 
+def _physical_only(trace: List[Any]) -> List[Any]:
+    """Keep only sensations sourced from a real pad read (source_features fsr.*)."""
+    out: List[Any] = []
+    for step in trace:
+        if isinstance(step, list):
+            out.append([
+                x for x in step
+                if isinstance(x, dict) and any(str(f).startswith("fsr") for f in (x.get("source_features") or []))
+            ])
+        else:
+            out.append(step)
+    return out
+
+
 FELT_KEYS = [("sensor_tau35", "felt"), ("sensor_tau35", "forced_felt"), ("sensor_tau2", "felt"), ("sensor_tau2", "forced_felt")]
 
 
@@ -436,7 +450,23 @@ def test_g1_saddle_felt_is_identical_before_and_after(traces, key):
     before, after = traces
     a, b = before["saddle"][key], after["saddle"][key]
     assert len(a) == 15 and any(a)
-    assert _canon(a) == _canon(b)
+    if key in ("sensations", "kernel_sensations"):
+        # Live-feel honesty (2026-12-27): the base saddle trace padded a felt pad with
+        # virtual theater (whole_body filler + ambient_temp "breeze"). A hardware seat
+        # now passes only real pad senses, so g1 compares the physical (fsr.*) felt
+        # sensations, which must stay identical. See test_live_honest_feel_no_synthetic_ambient.py.
+        a, b = _physical_only(a), _physical_only(b)
+        assert any(a), "physical felt trace must not be empty"
+        assert _canon(a) == _canon(b)
+        return
+    # feel_line: the base line carried virtual-driven arousal, the whole_body breeze
+    # and simulated breath_depth, so the line itself cannot be byte-identical. Assert
+    # the live line carries none of that theater; the physical pad sensations behind
+    # it stay identical to base (checked below).
+    assert not any(
+        tok in str(x).lower() for x in b for tok in ("breath_depth", "autonomic", "whole_body=", "breeze")
+    )
+    assert _physical_only(before["saddle"]["sensations"]) == _physical_only(after["saddle"]["sensations"])
 
 
 @pytest.mark.parametrize("path", FELT_KEYS[:2])
