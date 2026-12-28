@@ -3,8 +3,8 @@
 Synthetic stereo S32_LE at 48 kHz served by FakeI2SPCMBus. No hardware.
 Covers: stereo decode, stateful DC-blocking high-pass, stateful anti-aliased
 3:1 decimation, L/R isolation + HopTee / bank handoff, and AfferentBus loading
-configs/auditory_stereo_ics43434_map.yaml. H-l constants are only asserted
-unchanged.
+configs/auditory_stereo_ics43434_map.yaml. H-l constants are asserted at
+their pinned values (Bob, 2026-12-28).
 """
 from __future__ import annotations
 
@@ -253,9 +253,10 @@ def test_stereo_faults_do_not_advance_bank_and_mono_adapter_unchanged():
         assert st.ok and st.source_path == "hw:ics43434_left"
 
 
-def test_hl_constants_unchanged():
-    assert core.FLOOR_DB == -70.0
-    assert core.THETA_ON == 0.5
+def test_hl_constants_pinned():
+    # H-l pinned by Bob 2026-12-28 (was placeholder -70.0 / 0.5).
+    assert core.FLOOR_DB == -65.0
+    assert core.THETA_ON == 0.28
 
 
 # ---------------------------------------------------------------- 5. AfferentBus map

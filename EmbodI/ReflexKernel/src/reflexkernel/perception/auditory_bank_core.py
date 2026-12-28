@@ -70,8 +70,11 @@ HOLD_VALUES = frozenset({HOLD_EMPTY, HOLD_LINGER, HOLD_PRESENT_AND_QUIET, HOLD_P
 
 # Fixed reference: 0 dBFS -> 1.0, DB_RANGE below -> 0.0.
 DB_RANGE: float = 80.0
-FLOOR_DB: float = -70.0  # frame level below this = no sound (offset)
-THETA_ON: float = 0.5  # envelope value for "present" (= -40 dBFS)
+# H-l pinned by Bob 2026-12-28. FLOOR_DB from the witnessed 30 s quiet-room sitting on
+# stereo ICS-43434 (plughw:2,0): mono hop RMS P50 -71.92 dBFS, P99 -66.48 dBFS.
+FLOOR_DB: float = -65.0  # frame level below this = no sound (offset)
+# THETA_ON from the witnessed 15 s normal-voice capture: speech envelope P50 0.300, max 0.407.
+THETA_ON: float = 0.28  # envelope value for "present" (= -57.6 dBFS peak envelope)
 TAU_LINGER_DEFAULT: float = 0.5
 ATTACK_S: float = 0.010
 RELEASE_S: float = 0.150
