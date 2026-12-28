@@ -467,8 +467,9 @@ def test_voicing_in_hardware_pattern_too():
 def test_forbidden_floor_theta_and_virtual_isolation_unchanged():
     assert core._FORBIDDEN == ("feel_line", "gloss", "lyrics", "transcript", "route", "label")
     assert vab._FORBIDDEN == core._FORBIDDEN
-    assert core.FLOOR_DB == -70.0
-    assert core.THETA_ON == 0.5
+    # H-l pinned by Bob 2026-12-28 (was placeholder -70.0 / 0.5).
+    assert core.FLOOR_DB == -65.0
+    assert core.THETA_ON == 0.28
     bank = vab.build_bank()
     p = vab.tick_bank(bank, harmonics(150.0, HOP))
     assert set(p["contour"]) == {"syllabic_mod_3_6hz", "roughness_10_40hz", "voicing_periodicity"}
