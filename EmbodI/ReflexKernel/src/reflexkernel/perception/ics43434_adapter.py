@@ -493,3 +493,297 @@ class ICS43434CaptureAdapter:
             ok=True, pattern=pattern, reason=None, error=None,
             provenance=self.provenance, source_path=self.source_path,
         )
+
+
+# ------------------------------------------------------------------ stereo 48 kHz (Pi 5)
+#
+# Pi 5 contract (Volta + Tender, 2026-12-28): dtparam=i2s=on +
+# dtoverlay=googlevoicehat-soundcard -> ALSA card sndrpigooglevoi (plughw:<N>,0),
+# fixed 48 kHz, 2 channels, S32_LE (64 BCLK per frame).
+#   Ch 0 = Left ear  (SEL strapped to GND)
+#   Ch 1 = Right ear (SEL strapped to 3.3 V)
+# Verified by the L/R tap test (+12..20 dB separation on every tap).
+# The single-ear ICS43434CaptureAdapter above is unchanged.
+
+STEREO_BUS_RATE: int = 48000
+STEREO_DECIM: int = STEREO_BUS_RATE // BANK_RATE  # 3
+STEREO_HOP_FRAMES: int = core.HOP * STEREO_DECIM  # 2400 frames = 50 ms at 48 kHz
+FULL_SCALE_32: float = float(2 ** (BITS_IN_SLOT - 1))  # 2**31
+DC_BLOCK_HZ: float = 30.0  # ~20-40 Hz causal DC-blocking high-pass
+STEREO_DECIM_TAPS: int = 127
+STEREO_DECIM_CUTOFF_HZ: float = 7000.0  # -6 dB near 7 kHz; >= 8 kHz (16 kHz Nyquist) in stopband
+ALSA_CARD_NAME: str = "sndrpigooglevoi"
+SOURCE_PATH_STEREO: str = f"{SOURCE_PATH_PREFIX}stereo"
+EAR_SOURCE_PATHS: Dict[str, str] = {
+    "left": f"{SOURCE_PATH_PREFIX}left",
+    "right": f"{SOURCE_PATH_PREFIX}right",
+}
+
+
+def decode_s32le_stereo(raw: np.ndarray) -> np.ndarray:
+    """Interleaved stereo S32_LE (n, 2) int32 -> float64 (n, 2), sample / 2**31.
+
+    Column 0 = Left ear (Ch 0, SEL=GND), column 1 = Right ear (Ch 1, SEL=3.3V).
+    Fixed reference (0 dBFS = 1.0); never normalized per clip. On 24-bit
+    left-justified words (low 8 slot bits zero) this equals
+    unpack_s32_24in32, i.e. (sample >> 8) / 2**23.
+    """
+    r = np.asarray(raw)
+    if not np.issubdtype(r.dtype, np.integer):
+        raise ValueError(f"raw I2S frames must be integer S32_LE, got dtype {r.dtype}")
+    if r.ndim != 2 or r.shape[1] != N_SLOTS:
+        raise ValueError(f"expected stereo (n, 2) frames, got shape {r.shape}")
+    return r.astype(np.float64) / FULL_SCALE_32
+
+
+class StreamingDCBlock:
+    """Causal first-order DC-blocking high-pass, state kept across hops.
+
+    y[n] = x[n] - x[n-1] + R * y[n-1],  R = exp(-2*pi*fc/fs).
+    Streaming a signal in blocks gives bit-identical output to one whole call,
+    so hop seams carry no clicks.
+    """
+
+    def __init__(self, sample_rate: int = STEREO_BUS_RATE, cutoff_hz: float = DC_BLOCK_HZ) -> None:
+        if not (0.0 < float(cutoff_hz) < float(sample_rate) / 2.0):
+            raise ValueError(f"cutoff_hz must be in (0, fs/2), got {cutoff_hz!r}")
+        self.sample_rate = int(sample_rate)
+        self.cutoff_hz = float(cutoff_hz)
+        self.r = float(np.exp(-2.0 * np.pi * self.cutoff_hz / self.sample_rate))
+        self.reset()
+
+    def reset(self) -> None:
+        self._x1 = 0.0
+        self._y1 = 0.0
+
+    def process(self, x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=np.float64)
+        y = np.empty(len(x), dtype=np.float64)
+        x1, y1, r = self._x1, self._y1, self.r
+        for i in range(len(x)):
+            xi = float(x[i])
+            y1 = xi - x1 + r * y1
+            x1 = xi
+            y[i] = y1
+        self._x1, self._y1 = x1, y1
+        return y
+
+
+def design_stereo_decimator(
+    num_taps: int = STEREO_DECIM_TAPS, cutoff_hz: float = STEREO_DECIM_CUTOFF_HZ
+) -> np.ndarray:
+    """Anti-alias low-pass for 48 kHz -> 16 kHz (unity DC gain, linear phase)."""
+    return design_decimator(num_taps, float(cutoff_hz) / STEREO_BUS_RATE)
+
+
+@dataclass(frozen=True)
+class StereoHop:
+    """One 50 ms hop after DC-block + 3:1 decimation, at 16 kHz, float64."""
+
+    left: np.ndarray  # 800 samples, Ch 0, hw:ics43434_left
+    right: np.ndarray  # 800 samples, Ch 1, hw:ics43434_right
+    mono: np.ndarray  # 800 samples fed to the bank / HopTee
+    left_live: bool  # False when the left slot was stuck all-zero in this hop's blocks
+    right_live: bool
+    sample_rate: int = BANK_RATE
+
+    @property
+    def ears_present(self) -> List[str]:
+        out = []
+        if self.left_live:
+            out.append(EAR_SOURCE_PATHS["left"])
+        if self.right_live:
+            out.append(EAR_SOURCE_PATHS["right"])
+        return out
+
+
+class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
+    """Both ICS-43434 ears from one 48 kHz S32_LE stereo capture (sndrpigooglevoi).
+
+    Per hop: decode both slots -> per-ear stateful ~30 Hz DC block ->
+    per-ear stateful anti-aliased 3:1 decimation -> 800 left + 800 right +
+    800 mono at 16 kHz. Mono = (L + R) / 2 when both ears are live; when one
+    slot is stuck all-zero (that ear dropped) mono = the live ear alone, so a
+    single-ear dropout never halves or silences the ear that is still hearing.
+    Both slots stuck all-zero -> INVALID_READING, as the single-ear adapter.
+
+    Connection, reconnect, overrun and fault semantics are inherited unchanged;
+    faulted hops never reach the bank and reach Stream B as gap markers.
+    """
+
+    def __init__(
+        self,
+        bus: Optional[I2SPCMBus] = None,
+        *,
+        tau_linger: float = core.TAU_LINGER_DEFAULT,
+        hop_tee: Optional[HopTee] = None,
+        dc_block_hz: float = DC_BLOCK_HZ,
+        device: Any = None,
+    ) -> None:
+        super().__init__(
+            bus,
+            channel="left",
+            bus_sample_rate=STEREO_BUS_RATE,
+            tau_linger=tau_linger,
+            hop_tee=None,
+        )
+        self.source_path = SOURCE_PATH_STEREO
+        self.bank = core.build_bank(
+            provenance=PROVENANCE_HARDWARE, source_path=self.source_path, tau_linger=tau_linger
+        )
+        if hop_tee is not None and (
+            hop_tee.provenance, hop_tee.source_path
+        ) != (self.provenance, self.source_path):
+            raise ValueError("hop_tee provenance/source_path must match this adapter")
+        self.hop_tee = hop_tee or HopTee(
+            provenance=self.provenance, source_path=self.source_path
+        )
+        self.device = device
+        self._taps = design_stereo_decimator()
+        self._dc = {
+            "left": StreamingDCBlock(STEREO_BUS_RATE, dc_block_hz),
+            "right": StreamingDCBlock(STEREO_BUS_RATE, dc_block_hz),
+        }
+        self._dec = {
+            "left": _StreamingDecimator3(self._taps, STEREO_DECIM),
+            "right": _StreamingDecimator3(self._taps, STEREO_DECIM),
+        }
+        self._pending: Dict[str, List[np.ndarray]] = {"left": [], "right": [], "mono": []}
+        self._live_flags: List[Tuple[int, bool, bool]] = []  # (mono samples, left_live, right_live)
+        self.last_stereo_hop: Optional[StereoHop] = None
+        self._reset_stream()
+
+    def _hop_frames(self) -> int:
+        return STEREO_HOP_FRAMES
+
+    def _open_live_bus(self) -> Optional[I2SPCMBus]:
+        bus = SounddeviceI2SPCMBus(sample_rate=STEREO_BUS_RATE, device=self.device)
+        try:
+            bus.open()
+        except Exception:
+            return None
+        return bus
+
+    def _reset_stream(self) -> None:
+        drop = -(-(len(self._taps) - 1) // STEREO_DECIM)
+        for ear in ("left", "right"):
+            self._dc[ear].reset()
+            self._dec[ear].reset()
+            self._dec[ear]._drop = drop
+        self._pending = {"left": [], "right": [], "mono": []}
+        self._pending16 = self._pending["mono"]
+        self._pending_n = 0
+        self._live_flags = []
+        self.last_stereo_hop = None
+
+    def _validate(
+        self, frames: Any
+    ) -> Tuple[Optional[np.ndarray], Optional[ResidualReason], Optional[str]]:
+        """(stereo raw int32 (n, 2) block, fault reason, message)."""
+        try:
+            arr = np.asarray(frames)
+        except Exception:
+            return None, ResidualReason.INVALID_READING, "I2S frames are not an array"
+        if arr.ndim != 2 or arr.shape[1] != N_SLOTS:
+            return None, ResidualReason.INVALID_READING, (
+                f"expected stereo (n, 2) frames, got {arr.shape}"
+            )
+        if arr.shape[0] != self._hop_frames():
+            return None, ResidualReason.INVALID_READING, (
+                f"short/long read: {arr.shape[0]} frames, expected {self._hop_frames()}"
+            )
+        if not np.issubdtype(arr.dtype, np.integer):
+            return None, ResidualReason.INVALID_READING, (
+                f"expected integer S32_LE, got {arr.dtype}"
+            )
+        if np.all(arr[:, 0] == 0) and np.all(arr[:, 1] == 0):
+            return None, ResidualReason.INVALID_READING, "stuck all-zero I2S block (dead bus)"
+        return arr.astype(np.int64), None, None
+
+    def _absorb(self, raw_stereo: np.ndarray) -> None:
+        left_live = not bool(np.all(raw_stereo[:, 0] == 0))
+        right_live = not bool(np.all(raw_stereo[:, 1] == 0))
+        x = decode_s32le_stereo(raw_stereo)
+        out: Dict[str, np.ndarray] = {}
+        for k, ear in enumerate(("left", "right")):
+            y = self._dc[ear].process(x[:, k])
+            out[ear] = self._dec[ear].process(y)
+        left, right = out["left"], out["right"]
+        if left_live and right_live:
+            mono = 0.5 * (left + right)
+        elif left_live:
+            mono = left.copy()
+        else:
+            mono = right.copy()
+        n = min(len(left), len(right), len(mono))
+        self._pending["left"].append(left[:n])
+        self._pending["right"].append(right[:n])
+        self._pending["mono"].append(mono[:n])
+        self._live_flags.append((n, left_live, right_live))
+        self._pending_n += n
+
+    def _take_hop(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool, bool]:
+        hops: Dict[str, np.ndarray] = {}
+        for key in ("left", "right", "mono"):
+            buf = np.concatenate(self._pending[key]) if self._pending[key] else np.zeros(0)
+            hops[key] = buf[: core.HOP]
+            rest = buf[core.HOP:]
+            self._pending[key] = [rest] if len(rest) else []
+        self._pending16 = self._pending["mono"]
+        self._pending_n = len(self._pending["mono"][0]) if self._pending["mono"] else 0
+        # Liveness over the blocks that produced this hop's samples.
+        need = core.HOP
+        left_live = right_live = False
+        flags = self._live_flags
+        while need > 0 and flags:
+            n, ll, rl = flags[0]
+            left_live = left_live or ll
+            right_live = right_live or rl
+            if n <= need:
+                need -= n
+                flags.pop(0)
+            else:
+                flags[0] = (n - need, ll, rl)
+                need = 0
+        return hops["left"], hops["right"], hops["mono"], left_live, right_live
+
+    def _fault(self, reason: ResidualReason, error: str) -> AuditoryCaptureStep:
+        self.last_stereo_hop = None
+        return super()._fault(reason, error)
+
+    def step(self) -> AuditoryCaptureStep:
+        """Capture one 50 ms stereo hop; hear the mono mix. Faulted hops never reach the bank."""
+        if not self._connected or self._bus is None:
+            return self._fault(ResidualReason.NOT_CONNECTED, "ICS-43434 stereo adapter not connected")
+
+        while self._pending_n < core.HOP:
+            raw, why, msg = self._read_block(self._bus)
+            if why is ResidualReason.READ_ERROR:
+                if not self._reconnect():
+                    self._connected = False
+                    return self._fault(why, f"{msg}; reconnect failed")
+                raw, why, msg = self._read_block(self._bus)
+                if why is ResidualReason.READ_ERROR:
+                    self._connected = False
+                    return self._fault(why, f"{msg}; retry after reconnect failed")
+            if why is not None or raw is None:
+                return self._fault(
+                    why or ResidualReason.INVALID_READING, msg or "invalid I2S block"
+                )
+            self._absorb(raw)
+
+        left, right, mono, left_live, right_live = self._take_hop()
+        if not (len(left) == len(right) == len(mono) == core.HOP):
+            return self._fault(ResidualReason.INVALID_READING, "stereo hop length mismatch")
+        if not all(np.all(np.isfinite(a)) for a in (left, right, mono)):
+            return self._fault(ResidualReason.INVALID_READING, "non-finite samples after framing")
+        pattern = core.tick_bank(self.bank, mono, provenance=PROVENANCE_HARDWARE)
+        self.hop_tee.publish_hop(mono, pattern)
+        self.last_stereo_hop = StereoHop(
+            left=left, right=right, mono=mono,
+            left_live=left_live, right_live=right_live,
+        )
+        return AuditoryCaptureStep(
+            ok=True, pattern=pattern, reason=None, error=None,
+            provenance=self.provenance, source_path=self.source_path,
+        )
