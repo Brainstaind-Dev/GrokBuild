@@ -23,7 +23,14 @@ def _kernel(map_path: Path) -> ReflexKernel:
             "perception": {
                 "enabled_sensors": ["hardware"],
                 "hardware": {"enabled": True, "fail_open": True},
-                "afferent": {"enabled": True, "fail_open": True, "map_path": str(map_path)},
+                "afferent": {
+                    "enabled": True,
+                    "fail_open": True,
+                    "map_path": str(map_path),
+                    # PR1 fixture rehearsal: explicit test-only opt-in (H-af); per-tick topology (H-ag).
+                    "allow_fixture_fallback": True,
+                    "poll_interval_s": 0.0,
+                },
                 "simulation": {"auto_events": False, "interactive": False},
             }
         },

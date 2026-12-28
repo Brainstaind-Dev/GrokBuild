@@ -48,7 +48,7 @@ SITES = [
 def _make_4ch_kernel(bus: FakeAINBus, present_ids=None) -> tuple[ReflexKernel, HardwareSensor, FakeDeviceEnumerator]:
     cfg = load_config(
         LIVE_4CH,
-        overrides={"perception": {"afferent": {"map_path": str(MAP_4CH)}}},
+        overrides={"perception": {"afferent": {"map_path": str(MAP_4CH), "poll_interval_s": 0.0}}},
     )
     kernel = ReflexKernel(cfg)
     kernel.start()
@@ -242,8 +242,9 @@ def test_backwards_compat_default_1ch_and_pr1_fixture_pad_bus():
     enum = FakeDeviceEnumerator(["i2c1:0x48:ain0"])
     bus = AfferentBus(map_path=pr1_map, enumerator=enum)
     bus.poll()
-    wrapped = bus.wrap_reader("hardware_pad")
+    wrapped = bus.wrap_reader("hardware_pad", allow_fixture_fallback=True)  # H-af: explicit test-only opt-in
     assert isinstance(wrapped, FixturePadBus)
+    assert wrapped.provenance == "fixture"
 
 
 def test_live_fsr4_smoke_script_dry_run():
