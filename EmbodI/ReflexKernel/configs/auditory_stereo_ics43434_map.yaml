@@ -1,0 +1,31 @@
+# Stereo ICS-43434 auditory organ map (Pi 5 ears). Human-reviewable; identity only.
+# AfferentBus records topology from this map and never injects Stimulus.
+#
+# Hardware (Volta + Tender, verified 2026-12-28):
+#   /boot/firmware/config.txt: dtparam=i2s=on + dtoverlay=googlevoicehat-soundcard
+#   ALSA card: sndrpigooglevoi (plughw:<N>,0), fixed 48 kHz, 2 channels, S32_LE
+#   (64 BCLK per frame; 24-bit signed sample left-justified in bits [31:8]).
+#   Shared bus: BCLK GPIO18 (pin 12), LRCLK GPIO19 (pin 35), DOUT GPIO20 (pin 38).
+#   The overlay claims GPIO16 (sdmode): keep GPIO16 unallocated.
+#
+# Software: ICS43434Stereo48kAdapter decodes both slots (/ 2**31), removes the
+# small MEMS DC offset with a stateful ~30 Hz high-pass per ear, then decimates
+# 48 kHz -> 16 kHz by 3 (2400 frames -> 800 samples per 50 ms hop).
+# configs/afferent_map.yaml stays parked; this file is loaded only when chosen.
+version: 1
+entries:
+  - device_id: "hw:ics43434_left"
+    organ_class: auditory
+    stub_id: ics43434_stereo
+    body_site: ear_left
+    approved_by: human
+    approved_at: "2026-12-28"
+    notes: "Left ear: ALSA channel 0 (LRCLK LOW slot), SEL strapped to GND (pin 39). sndrpigooglevoi, 48 kHz S32_LE -> 16 kHz. GPIO16 unallocated."
+
+  - device_id: "hw:ics43434_right"
+    organ_class: auditory
+    stub_id: ics43434_stereo
+    body_site: ear_right
+    approved_by: human
+    approved_at: "2026-12-28"
+    notes: "Right ear: ALSA channel 1 (LRCLK HIGH slot), SEL strapped to 3.3 V (pin 17). sndrpigooglevoi, 48 kHz S32_LE -> 16 kHz. GPIO16 unallocated."
