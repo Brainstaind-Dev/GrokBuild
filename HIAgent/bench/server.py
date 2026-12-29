@@ -461,16 +461,22 @@ def create_bench_app(
 
     from contextlib import asynccontextmanager
 
+    # Set when the app shuts down, so open SSE streams end instead of holding shutdown.
+    stream_stop = asyncio.Event()
+
     @asynccontextmanager
     async def lifespan(app: Any):
+        stream_stop.clear()
         if start_poller:
             poller.start()
         yield
+        stream_stop.set()
         poller.stop()
 
     app = FastAPI(title="Embodi LAN Bench", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.poller = poller
     app.state.recorder = recorder
+    app.state.stream_stop = stream_stop
 
     def _check_token(request: Any) -> None:
         if not token:
@@ -509,12 +515,13 @@ def create_bench_app(
     async def stream(request: Request) -> Any:
         _check_token(request)
         period = 1.0 / poller.poll_hz
+        app.state.stream_loop = asyncio.get_running_loop()
 
         async def gen():
             last_seq = -1
             last_beat = time.monotonic()
             yield "retry: 2000\n\n"
-            while True:
+            while not stream_stop.is_set():
                 if await request.is_disconnected():
                     break
                 snap = poller.latest()
@@ -525,7 +532,11 @@ def create_bench_app(
                 elif time.monotonic() - last_beat > 10.0:
                     yield ": keepalive\n\n"
                     last_beat = time.monotonic()
-                await asyncio.sleep(period / 2.0)
+                # Wake at once on shutdown instead of sleeping out the poll period.
+                try:
+                    await asyncio.wait_for(stream_stop.wait(), timeout=period / 2.0)
+                except asyncio.TimeoutError:
+                    pass
 
         return StreamingResponse(
             gen(),
