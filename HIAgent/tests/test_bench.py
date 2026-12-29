@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import signal
 import sys
 import threading
 import time
@@ -415,57 +418,109 @@ def test_telemetry_read_only_snapshot(bench):
     assert set(reader.calls) <= {"/health", "/api/v1/sensations", "/api/v1/experience", "/api/v1/afferent/snapshot"}
 
 
-SSE_TEST_BOUND_S = 30  # hard bound: this test must never hang the suite
+SSE_TEST_BOUND_S = 30  # hard bound: no streaming test may hang the suite
 
 
-def test_stream_sse_framing(bench):
-    client, app, *_ = bench
-    # The stream is infinite. Closing it relies on the test transport cancelling the
-    # response task; if that cancellation is not delivered, the close waits forever.
-    # End the stream from the server side once the framing is checked, and bound the
-    # whole test with SIGALRM where available.
-    import signal
-
-    stop = getattr(app.state, "stream_stop", None)
+@contextlib.contextmanager
+def sse_time_bound(name: str, seconds: float = SSE_TEST_BOUND_S):
+    """Fail the test after `seconds` instead of hanging (SIGALRM, main thread, Unix)."""
     use_alarm = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
 
     def _expired(signum, frame):
-        raise TimeoutError(f"test_stream_sse_framing exceeded {SSE_TEST_BOUND_S}s")
+        raise TimeoutError(f"{name} exceeded {seconds}s")
 
     prev = None
     if use_alarm:
         prev = signal.signal(signal.SIGALRM, _expired)
-        signal.alarm(SSE_TEST_BOUND_S)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
-        _stream_sse_framing_body(client, stop, app)
+        yield
     finally:
-        if stop is not None:
-            stop.set()
         if use_alarm:
-            signal.alarm(0)
+            signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, prev)
 
 
-def _stream_sse_framing_body(client, stop, app):
-    with client.stream("GET", "/bench/stream") as r:
-        assert r.status_code == 200
-        assert r.headers["content-type"].startswith("text/event-stream")
-        buf = ""
-        chunks = r.iter_text()
-        for chunk in chunks:
-            buf += chunk
-            if "data: " in buf and "\n\n" in buf.split("data: ", 1)[1]:
-                break
-        # End the stream from the server side and keep reading until it ends, so the
-        # close does not depend on the test transport cancelling the response task.
-        if stop is not None:
-            loop = getattr(app.state, "stream_loop", None)
-            if loop is not None:
-                loop.call_soon_threadsafe(stop.set)  # asyncio.Event is not thread-safe
-            else:
-                stop.set()
-            for _chunk in chunks:
+def read_sse_until(app, path: str, done) -> Dict[str, Any]:
+    """Open an SSE response straight through the ASGI interface and read until `done(text)`.
+
+    Starlette 1.3.x TestClient buffers the whole response before returning, so
+    `client.stream()` on an endless SSE stream never returns there (it hangs before
+    the headers). Driving the app directly returns as soon as the first chunks arrive
+    on every Starlette version. The response task is cancelled once `done` is true.
+    Returns {"status", "headers", "body"}.
+    """
+
+    async def _run() -> Dict[str, Any]:
+        status: Dict[str, Any] = {}
+        chunks: List[bytes] = []
+        finished = asyncio.Event()
+        disconnected = asyncio.Event()
+
+        async def receive():
+            if not status.get("requested"):
+                status["requested"] = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                status["status"] = message["status"]
+                status["headers"] = {k.decode().lower(): v.decode() for k, v in message.get("headers", [])}
+            elif message["type"] == "http.response.body":
+                chunks.append(bytes(message.get("body", b"")))
+                if done(b"".join(chunks).decode("utf-8", "replace")):
+                    finished.set()
+                if not message.get("more_body", False):
+                    finished.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"host", b"testserver")],
+            "client": ("testclient", 50000),
+            "server": ("testserver", 80),
+        }
+        task = asyncio.ensure_future(app(scope, receive, send))
+        waiter = asyncio.ensure_future(finished.wait())
+        await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        waiter.cancel()
+        if not task.done():
+            disconnected.set()
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
                 pass
+        elif task.exception() is not None:
+            raise task.exception()
+        return {
+            "status": status.get("status"),
+            "headers": status.get("headers", {}),
+            "body": b"".join(chunks).decode("utf-8", "replace"),
+        }
+
+    return asyncio.run(_run())
+
+
+def _sse_frame_complete(buf: str) -> bool:
+    return "data: " in buf and "\n\n" in buf.split("data: ", 1)[1]
+
+def test_stream_sse_framing(bench):
+    _client, app, *_ = bench
+    with sse_time_bound("test_stream_sse_framing"):
+        res = read_sse_until(app, "/bench/stream", _sse_frame_complete)
+    assert res["status"] == 200
+    assert res["headers"]["content-type"].startswith("text/event-stream")
+    buf = res["body"]
     assert "event: telemetry" in buf
     data_line = next(line for line in buf.splitlines() if line.startswith("data: "))
     payload = json.loads(data_line[len("data: "):])
@@ -719,12 +774,8 @@ def test_snapshot_fields_reach_sse_jsonl_and_digest(tmp_path):
     with TestClient(app) as client:
         tel = client.get("/bench/telemetry").json()
         assert tel["telemetry_source"] == "afferent_snapshot"
-        with client.stream("GET", "/bench/stream") as r:
-            buf = ""
-            for chunk in r.iter_text():
-                buf += chunk
-                if "data: " in buf and "\n\n" in buf.split("data: ", 1)[1]:
-                    break
+        with sse_time_bound("test_snapshot_fields_reach_sse_jsonl_and_digest"):
+            buf = read_sse_until(app, "/bench/stream", _sse_frame_complete)["body"]
         data_line = next(line for line in buf.splitlines() if line.startswith("data: "))
         sse = json.loads(data_line[len("data: "):])
         a2 = {s["seat"]: s for s in sse["seats"]}["torso_upper_left_chest"]
