@@ -828,3 +828,75 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
             ok=True, pattern=pattern, reason=None, error=None,
             provenance=self.provenance, source_path=self.source_path,
         )
+
+def alsa_card_index(cards_text: str, card_id: str = ALSA_CARD_NAME) -> Optional[int]:
+    """Index of the ALSA card whose ID is card_id, from /proc/asound/cards text.
+
+    The ID is the short name in brackets, e.g. "sndrpigooglevoi". Returns None
+    unless exactly one card has that ID.
+    """
+    found: List[int] = []
+    for line in str(cards_text).splitlines():
+        head, sep, rest = line.strip().partition("[")
+        if not sep or not head.strip().isdigit():
+            continue
+        name, sep, _ = rest.partition("]")
+        if sep and name.strip() == card_id:
+            found.append(int(head))
+    if len(found) != 1:
+        return None
+    return found[0]
+
+
+def portaudio_input_for_card(devices: Sequence[Any], card_index: int) -> Optional[int]:
+    """PortAudio input index for ALSA device 0 of card_index, or None unless unique.
+
+    PortAudio ALSA names end in "(hw:<card>,<dev>)", or "(plughw:<card>,<dev>)"
+    when PA_ALSA_PLUGHW is set. Matching that suffix uses the card index that
+    the stable card ID resolved to, not a hardcoded index.
+    """
+    suffixes = (f"(hw:{int(card_index)},0)", f"(plughw:{int(card_index)},0)")
+    matches: List[int] = []
+    for dev in devices:
+        if int(dev.get("max_input_channels", 0) or 0) < N_SLOTS:
+            continue
+        name = str(dev.get("name", ""))
+        if name.endswith(suffixes):
+            matches.append(int(dev["index"]))
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def resolve_live_ear_device(
+    *,
+    cards_text: Optional[str] = None,
+    devices: Optional[Sequence[Any]] = None,
+    card_id: str = ALSA_CARD_NAME,
+) -> Tuple[Optional[int], Optional[str]]:
+    """(PortAudio input index, None) or (None, why the ears are absent).
+
+    Never returns the PortAudio default device.
+    """
+    if cards_text is None:
+        try:
+            with open("/proc/asound/cards", "r", encoding="utf-8", errors="replace") as fh:
+                cards_text = fh.read()
+        except OSError as e:
+            return None, f"cannot read /proc/asound/cards: {e}"
+    card = alsa_card_index(cards_text, card_id)
+    if card is None:
+        return None, f"ALSA card {card_id} not found"
+    if devices is None:
+        try:
+            import sounddevice as sd
+        except Exception as e:
+            return None, f"sounddevice unavailable: {e}"
+        try:
+            devices = list(sd.query_devices())
+        except Exception as e:
+            return None, f"PortAudio device query failed: {e}"
+    index = portaudio_input_for_card(devices, card)
+    if index is None:
+        return None, f"no unique PortAudio input for ALSA card {card_id} (card {card})"
+    return index, None
