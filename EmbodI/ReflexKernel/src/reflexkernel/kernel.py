@@ -140,7 +140,11 @@ class ReflexKernel:
                 )
                 hs = HardwareSensor(hw_dict)
                 reader = HardwareSensorReader(hw_dict)
-                reader.connect()  # live AIN0 ACK, or stay disconnected (no connect-on-silence)
+                # No I2C at kernel boot. connect() with no bus opens the real ADS1115 whenever
+                # smbus2 is importable, so a dry/fixture config on the Pi would probe the chip.
+                # The boot reader stays disconnected; live I2C is opened only by an explicit live
+                # binder (scripts/live_hardware.bind_live_hardware, or the --live branch of the
+                # touch-to-mind script), which connects and seats its own reader.
                 hs.bind_backend(reader)
                 self._hardware_reader = reader
                 _max_sens = max(3, int(hw_dict.get("fsr_channels", 1) or 1))

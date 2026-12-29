@@ -382,12 +382,23 @@ def test_a5_unmapped_ears_park_and_auditory_never_wraps_touch_seat(tmp_path):
 
 
 # ---------------------------------------------------------------- kernel wiring + audio cleanup
-def test_kernel_binds_its_connected_reader_as_live_pad_reader(monkeypatch):
-    monkeypatch.setattr(HardwareSensorReader, "connect", lambda self, bus=None: setattr(self, "_connected", True) or True)
+def test_kernel_boot_never_connects_its_reader_and_never_binds_it_live(monkeypatch):
+    # Kernel boot does not open I2C, even for the live config and even if connect() would
+    # succeed. The live reader is seated only by the explicit live binder.
+    calls = []
+
+    def _would_connect(self, bus=None):
+        calls.append(bus)
+        self._connected = True
+        return True
+
+    monkeypatch.setattr(HardwareSensorReader, "connect", _would_connect)
     cfg = load_config(LIVE_4CH, overrides={"perception": {"afferent": {"map_path": str(MAP_4CH)}}})
     k = ReflexKernel(cfg)
     try:
-        assert k.afferent._live_readers.get("hardware_pad") is k._hardware_reader
+        assert calls == []
+        assert k._hardware_reader.connected is False
+        assert "hardware_pad" not in k.afferent._live_readers
     finally:
         k.stop()
 
