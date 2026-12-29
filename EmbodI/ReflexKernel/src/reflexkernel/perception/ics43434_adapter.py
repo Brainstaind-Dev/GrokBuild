@@ -79,8 +79,16 @@ class AuditoryCaptureStep:
     error: Optional[str]
     provenance: str
     source_path: str
+    marker: Optional[str] = None
 
     def __post_init__(self) -> None:
+        if self.marker is not None:
+            if (
+                self.ok or self.pattern is not None
+                or self.reason is not None or self.error is not None
+            ):
+                raise ValueError("a marker step carries no pattern, reason or error")
+            return
         if self.ok and (self.pattern is None or self.reason is not None):
             raise ValueError("an ok step carries a pattern and no reason")
         if not self.ok and (self.pattern is not None or self.reason is None):
@@ -508,6 +516,10 @@ class ICS43434CaptureAdapter:
 STEREO_BUS_RATE: int = 48000
 STEREO_DECIM: int = STEREO_BUS_RATE // BANK_RATE  # 3
 STEREO_HOP_FRAMES: int = core.HOP * STEREO_DECIM  # 2400 frames = 50 ms at 48 kHz
+# H-aj: microphone settling after every stream open is never felt sound.
+# Evidence: 4 hops over threshold at open; Tender skipped 5 by hand.
+WAKING_HUSH_HOPS: int = 4  # 0.20 s at 50 ms hops
+EAR_OPENED: str = "the ear opened"
 FULL_SCALE_32: float = float(2 ** (BITS_IN_SLOT - 1))  # 2**31
 DC_BLOCK_HZ: float = 30.0  # ~20-40 Hz causal DC-blocking high-pass
 STEREO_DECIM_TAPS: int = 127
@@ -607,8 +619,10 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
     single-ear dropout never halves or silences the ear that is still hearing.
     Both slots stuck all-zero -> INVALID_READING, as the single-ear adapter.
 
-    Connection, reconnect, overrun and fault semantics are inherited unchanged;
-    faulted hops never reach the bank and reach Stream B as gap markers.
+    Connection, overrun and fault semantics are inherited. H-aj: the first
+    WAKING_HUSH_HOPS hops after every open are discarded and never reach the bank.
+    H-ak: a successful reconnect resets the stream and publishes a gap marker
+    before applying the same hush. Faulted hops never reach the bank.
     """
 
     def __init__(
@@ -651,7 +665,26 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
         self._pending: Dict[str, List[np.ndarray]] = {"left": [], "right": [], "mono": []}
         self._live_flags: List[Tuple[int, bool, bool]] = []  # (mono samples, left_live, right_live)
         self.last_stereo_hop: Optional[StereoHop] = None
+        self._hush_remaining = 0
         self._reset_stream()
+
+    def _begin_hush(self) -> None:
+        self._hush_remaining = WAKING_HUSH_HOPS
+        self.hop_tee.publish_gap("EAR_OPENED", EAR_OPENED)
+
+    def connect(self, bus: Optional[I2SPCMBus] = None) -> bool:
+        if not super().connect(bus):
+            return False
+        self._begin_hush()
+        return True
+
+    def _reconnect(self) -> bool:
+        if not super()._reconnect():
+            return False
+        self._reset_stream()
+        self.hop_tee.publish_gap(ResidualReason.READ_ERROR, "I2S stream reconnected; audio gap")
+        self._begin_hush()
+        return True
 
     def _hop_frames(self) -> int:
         return STEREO_HOP_FRAMES
@@ -777,6 +810,14 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
             return self._fault(ResidualReason.INVALID_READING, "stereo hop length mismatch")
         if not all(np.all(np.isfinite(a)) for a in (left, right, mono)):
             return self._fault(ResidualReason.INVALID_READING, "non-finite samples after framing")
+        if self._hush_remaining > 0:
+            self._hush_remaining -= 1
+            self.last_stereo_hop = None
+            return AuditoryCaptureStep(
+                ok=False, pattern=None, reason=None, error=None,
+                provenance=self.provenance, source_path=self.source_path,
+                marker=EAR_OPENED,
+            )
         pattern = core.tick_bank(self.bank, mono, provenance=PROVENANCE_HARDWARE)
         self.hop_tee.publish_hop(mono, pattern)
         self.last_stereo_hop = StereoHop(
