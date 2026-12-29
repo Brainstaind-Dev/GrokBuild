@@ -4,7 +4,7 @@
 #   Stand up the Embodi project on the Raspberry Pi:
 #     - ensure repo layout
 #     - create/refresh ReflexKernel venv
-#     - pip install editable package + server/dev extras
+#     - pip install editable package + dev/server/pi extras
 #     - PYTHONPATH for SensoryCortex + HIAgent
 #     - run pytest + kernel smoke
 #     - optional: start Saddle server or print HIAgent hints
@@ -32,7 +32,7 @@ SKIP_VERIFY=0
 SADDLE_HOST="0.0.0.0"
 SADDLE_PORT="8000"
 SADDLE_CONFIG=""
-EXTRAS="dev,server"
+EXTRAS="dev,server,pi"
 
 for arg in "$@"; do
   case "$arg" in
