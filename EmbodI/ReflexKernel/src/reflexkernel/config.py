@@ -73,6 +73,12 @@ class HardwarePerceptionConfig(BaseModel):
     i2c_address: int = 0x48
 
 
+class LiveAuditoryConfig(BaseModel):
+    """Opt-in live stereo ears on a separate auditory path. Default off."""
+
+    enabled: bool = False
+
+
 class PerceptionConfig(BaseModel):
     enabled_sensors: List[str] = Field(default_factory=lambda: ["simulation"])
     simulation: SimulationConfig = Field(default_factory=SimulationConfig)
@@ -80,6 +86,7 @@ class PerceptionConfig(BaseModel):
     audio: AudioConfig = Field(default_factory=AudioConfig)
     hardware: HardwarePerceptionConfig = Field(default_factory=HardwarePerceptionConfig)
     afferent: AfferentConfig = Field(default_factory=AfferentConfig)
+    live_auditory: LiveAuditoryConfig = Field(default_factory=LiveAuditoryConfig)
 
 
 class FusionConfig(BaseModel):
