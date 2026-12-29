@@ -81,3 +81,51 @@ def _no_real_i2c():
     if new:
         del REAL_I2C_ATTEMPTS[before:]
         raise RealI2CBlocked(f"test attempted to open a real I2C bus: {new!r}")
+
+
+# ---------------------------------------------------------------------------
+# Subprocess guard. The autouse guard above only protects this pytest process.
+# Every subprocess a test starts gets tests/_i2c_guard appended to PYTHONPATH, so
+# its sitecustomize replaces the real smbus2.SMBus before any test code runs.
+# Appended (not prepended), so a test's own fake smbus2 earlier on PYTHONPATH wins.
+# ---------------------------------------------------------------------------
+import subprocess as _subprocess
+from pathlib import Path as _Path
+
+_SUBPROC_GUARD_DIR = str(_Path(__file__).resolve().parent / "_i2c_guard")
+import os as _os
+import tempfile as _tempfile
+SUBPROCESS_I2C_LOG = _Path(_tempfile.gettempdir()) / ("rk_i2c_guard_subprocess_%d.log" % _os.getpid())
+
+
+def _guard_env(env):
+    e = dict(_os.environ if env is None else env)
+    parts = [p for p in str(e.get("PYTHONPATH", "")).split(_os.pathsep) if p]
+    if _SUBPROC_GUARD_DIR not in parts:
+        parts.append(_SUBPROC_GUARD_DIR)
+    e["PYTHONPATH"] = _os.pathsep.join(parts)
+    e.setdefault("RK_I2C_GUARD_LOG", str(SUBPROCESS_I2C_LOG))
+    return e
+
+
+
+_RealPopen = _subprocess.Popen
+
+
+class _GuardedPopen(_RealPopen):
+    def __init__(self, args, *a, env=None, **kw):
+        super().__init__(args, *a, env=_guard_env(env), **kw)
+
+
+def _install_subprocess_guard() -> None:
+    if _subprocess.Popen is not _GuardedPopen:
+        _subprocess.Popen = _GuardedPopen
+    # Children that inherit this process environment (env=None is handled above too).
+    parts = [p for p in _os.environ.get("PYTHONPATH", "").split(_os.pathsep) if p]
+    if _SUBPROC_GUARD_DIR not in parts:
+        _os.environ["PYTHONPATH"] = _os.pathsep.join(parts + [_SUBPROC_GUARD_DIR])
+
+
+def pytest_configure(config):  # noqa: F811  (extends the guard to subprocesses)
+    install_i2c_guard()
+    _install_subprocess_guard()

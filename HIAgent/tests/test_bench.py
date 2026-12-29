@@ -415,16 +415,57 @@ def test_telemetry_read_only_snapshot(bench):
     assert set(reader.calls) <= {"/health", "/api/v1/sensations", "/api/v1/experience", "/api/v1/afferent/snapshot"}
 
 
+SSE_TEST_BOUND_S = 30  # hard bound: this test must never hang the suite
+
+
 def test_stream_sse_framing(bench):
-    client, *_ = bench
+    client, app, *_ = bench
+    # The stream is infinite. Closing it relies on the test transport cancelling the
+    # response task; if that cancellation is not delivered, the close waits forever.
+    # End the stream from the server side once the framing is checked, and bound the
+    # whole test with SIGALRM where available.
+    import signal
+
+    stop = getattr(app.state, "stream_stop", None)
+    use_alarm = hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
+
+    def _expired(signum, frame):
+        raise TimeoutError(f"test_stream_sse_framing exceeded {SSE_TEST_BOUND_S}s")
+
+    prev = None
+    if use_alarm:
+        prev = signal.signal(signal.SIGALRM, _expired)
+        signal.alarm(SSE_TEST_BOUND_S)
+    try:
+        _stream_sse_framing_body(client, stop, app)
+    finally:
+        if stop is not None:
+            stop.set()
+        if use_alarm:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, prev)
+
+
+def _stream_sse_framing_body(client, stop, app):
     with client.stream("GET", "/bench/stream") as r:
         assert r.status_code == 200
         assert r.headers["content-type"].startswith("text/event-stream")
         buf = ""
-        for chunk in r.iter_text():
+        chunks = r.iter_text()
+        for chunk in chunks:
             buf += chunk
             if "data: " in buf and "\n\n" in buf.split("data: ", 1)[1]:
                 break
+        # End the stream from the server side and keep reading until it ends, so the
+        # close does not depend on the test transport cancelling the response task.
+        if stop is not None:
+            loop = getattr(app.state, "stream_loop", None)
+            if loop is not None:
+                loop.call_soon_threadsafe(stop.set)  # asyncio.Event is not thread-safe
+            else:
+                stop.set()
+            for _chunk in chunks:
+                pass
     assert "event: telemetry" in buf
     data_line = next(line for line in buf.splitlines() if line.startswith("data: "))
     payload = json.loads(data_line[len("data: "):])
