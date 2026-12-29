@@ -19,8 +19,13 @@ try:
 except Exception:
     pass
 
-try:
-    from .audio import AudioSensor  # noqa: F401
-    __all__.append("AudioSensor")
-except Exception:
-    pass
+# Legacy AudioSensor stays importable as reflexkernel.perception.AudioSensor,
+# but it is loaded only when that name is requested. Importing this package
+# (or a submodule such as ics43434_adapter) must not import audio.py, which
+# imports sounddevice when that library is installed.
+def __getattr__(name: str):
+    if name == "AudioSensor":
+        from .audio import AudioSensor
+
+        return AudioSensor
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
