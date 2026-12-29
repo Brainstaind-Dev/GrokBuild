@@ -56,6 +56,10 @@ def run_stereo(frames, steps=None, tee=None):
     ad = ics.ICS43434Stereo48kAdapter(bus, hop_tee=tee)
     assert ad.connect() is True
     out = []
+    # H-aj: consume the waking hush first; these tests exercise the audio after it.
+    for _ in range(ics.WAKING_HUSH_HOPS):
+        hushed = ad.step()
+        assert not hushed.ok and hushed.marker == ics.EAR_OPENED
     for _ in range(steps if steps is not None else 10_000):
         s = ad.step()
         if not s.ok:
@@ -94,7 +98,7 @@ def test_stereo_decode_channel_order_and_scale_equivalence():
 def test_stereo_adapter_is_fixed_48k_and_reads_2400_frame_blocks():
     assert ics.STEREO_BUS_RATE == 48000 and ics.STEREO_HOP_FRAMES == HOP48
     assert ics.CHANNELS == {"left": 0, "right": 1}
-    _, bus, out = run_stereo(frames_of(tone(1000, 0.5), tone(1000, 0.5)), steps=5)
+    _, bus, out = run_stereo(frames_of(tone(1000, 0.8), tone(1000, 0.8)), steps=5)
     assert set(bus.read_sizes) == {HOP48}
     assert len(out) == 5
 
@@ -170,13 +174,15 @@ def test_streaming_3to1_decimation_preserves_1khz_and_rejects_12khz_alias_across
 
 
 def test_stereo_lr_isolation_and_handoff_to_hop_tee_and_bank():
-    left = tone(1000, 1.5, amp=0.4)
+    left = tone(1000, 1.8, amp=0.4)
     quiet = np.zeros_like(left)
     tee = HopTee(provenance="hardware", source_path="hw:ics43434_stereo")
     bus = ics.FakeI2SPCMBus(frames_of(left, quiet))
     ad = ics.ICS43434Stereo48kAdapter(bus, hop_tee=tee)
     sub = tee.subscribe("stream_b")
     assert ad.connect() is True
+    for _ in range(ics.WAKING_HUSH_HOPS):
+        assert ad.step().marker == ics.EAR_OPENED
     out = []
     for _ in range(25):
         st = ad.step()
@@ -184,13 +190,16 @@ def test_stereo_lr_isolation_and_handoff_to_hop_tee_and_bank():
             break
         out.append((st, ad.last_stereo_hop))
     recs = sub.drain()
+    assert recs[0].is_gap and recs[0].reason == "EAR_OPENED"
+    assert [r.hop_index for r in recs] == list(range(len(recs)))
+    recs = recs[1:]
     assert len(out) >= 20 and len(recs) == len(out)
     for (s, h), r in zip(out, recs):
         assert r.ok and r.header.provenance == "hardware"
         assert r.header.source_path == "hw:ics43434_stereo"
         assert r.hop.dtype == np.float64 and len(r.hop) == HOP16
         assert np.array_equal(r.hop, h.mono)  # the teed hop is exactly the mono mix
-    assert [r.hop_index for r in recs] == list(range(len(recs)))
+    assert [r.hop_index for r in recs] == list(range(1, len(recs) + 1))
     for s, h in out[5:]:
         assert s.provenance == "hardware" and s.source_path == "hw:ics43434_stereo"
         assert s.pattern["provenance"] == "hardware"
@@ -225,9 +234,11 @@ def test_single_ear_dropout_keeps_live_ear_in_mono_and_both_dead_faults():
     assert s.pattern["hold"] == core.HOLD_PRESENT
 
     both = np.stack([dead, dead], axis=1)
-    bus = ics.FakeI2SPCMBus(np.concatenate([frames_of(left, left)[:HOP48 * 3], both]))
+    bus = ics.FakeI2SPCMBus(np.concatenate([frames_of(left, left)[:HOP48 * (3 + 5)], both]))
     ad = ics.ICS43434Stereo48kAdapter(bus)
     assert ad.connect() is True
+    for _ in range(ics.WAKING_HUSH_HOPS):
+        assert ad.step().marker == ics.EAR_OPENED
     steps = [ad.step() for _ in range(6)]
     bad = [s for s in steps if not s.ok]
     assert bad and bad[0].reason == ResidualReason.INVALID_READING
