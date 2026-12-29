@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -44,10 +45,13 @@ def test_adc_to_unit_clamps_to_unit_interval():
     assert abs(u - AIN0_POINT_FOUR / ADC_FULL_SCALE_DEFAULT) < 1e-9
 
 
-def test_disconnected_stays_disconnected():
+def test_disconnected_stays_disconnected(monkeypatch):
+    # smbus2 absent: connect() with no bus cannot reach a chip. Never rely on the host
+    # lacking an ADS1115 (on the Pi the real chip ACKs).
+    monkeypatch.setitem(sys.modules, "smbus2", None)
     r = HardwareSensorReader()
     assert r.connected is False
-    assert r.connect() is False  # no live ACK on this machine
+    assert r.connect() is False  # no smbus2, so no live bus
     assert r.connected is False
     with pytest.raises(RuntimeError):
         r.read_all()
