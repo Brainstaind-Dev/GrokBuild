@@ -96,29 +96,12 @@ def reset_auditory_recall() -> None:
 
 
 def _configured_mind_policy() -> str:
-    """Policy name from the server's --config, else the default pass_through."""
-    name = "pass_through"
+    """Policy name from the ReflexKernel config loaded in this process."""
     try:
-        import sys as _sys
-        argv = list(_sys.argv)
-        path = None
-        if "--config" in argv:
-            i = argv.index("--config")
-            if i + 1 < len(argv):
-                path = argv[i + 1]
-        elif "-c" in argv:
-            i = argv.index("-c")
-            if i + 1 < len(argv):
-                path = argv[i + 1]
-        if path:
-            import yaml
-            loaded = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-            live = ((loaded.get("perception") or {}).get("live_auditory") or {})
-            if isinstance(live, dict) and live.get("mind_policy"):
-                name = str(live["mind_policy"])
+        from reflexkernel.config import loaded_auditory_mind_policy
+        return str(loaded_auditory_mind_policy() or "pass_through")
     except Exception:
-        name = "pass_through"
-    return name
+        return "pass_through"
 
 
 def _attach_auditory(exp: Dict[str, Any]) -> Dict[str, Any]:

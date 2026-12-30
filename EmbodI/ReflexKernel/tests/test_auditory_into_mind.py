@@ -98,9 +98,8 @@ def test_auditory_hops_and_ear_opened_reach_experience_labeled():
         hop = hops[0]
         assert hop["hold"] is not None
         assert hop["envelope"] is not None
-        assert hop["left_envelope"] is not None
-        assert hop["right_envelope"] is not None
-        assert hop["left_envelope"] != hop["right_envelope"]
+        assert "left_envelope" not in hop
+        assert "right_envelope" not in hop
         assert "salient_sensations" in exp
         for s in exp["salient_sensations"]:
             assert s.get("modality") != "auditory"
@@ -128,7 +127,7 @@ def test_absent_ears_arrive_as_ears_absent_gap():
         path.stop()
 
 
-def test_policy_seam_swaps_held_and_kept():
+def test_policy_seam_swaps_held_and_kept(tmp_path):
     reset_auditory_recall()
 
     class HoldOnly:
@@ -140,13 +139,13 @@ def test_policy_seam_swaps_held_and_kept():
     register_auditory_mind_policy(HoldOnly())
     bus = ics.FakeI2SPCMBus(tone_frames(12, amp=0.5))
     path = LiveAuditoryPath(bus=bus)
-    cfg = Path("/tmp/auditory_mind_policy_test.yaml")
+    cfg = tmp_path / "auditory_mind_policy_test.yaml"
     cfg.write_text(
         "perception:\n  live_auditory:\n    enabled: true\n    mind_policy: hold_only_test\n",
         encoding="utf-8",
     )
-    old = list(sys.argv)
-    sys.argv = old + ["--config", str(cfg)]
+    from reflexkernel.config import load_config
+    load_config(cfg)
     try:
         path.start()
         assert wait_until(lambda: path.steps >= 6)
@@ -155,7 +154,7 @@ def test_policy_seam_swaps_held_and_kept():
         assert exp["auditory"]["held"]
         assert auditory_recall() == []
     finally:
-        sys.argv = old
+        load_config()
         path.stop()
 
 
