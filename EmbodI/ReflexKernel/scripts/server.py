@@ -149,6 +149,7 @@ def main() -> int:
         print(f"Live ADS1115 bound through AfferentBus: {', '.join(present)}")
 
     ears = None
+    witness = None
     live_aud = getattr(cfg.perception, "live_auditory", None)
     if live_aud is not None and bool(getattr(live_aud, "enabled", False)):
         from reflexkernel.perception.live_auditory_path import LiveAuditoryPath
@@ -159,6 +160,11 @@ def main() -> int:
             print(f"Live auditory path listening: {st.source_path} device={st.device}")
         else:
             print(f"Live auditory path {st.state}: {st.reason}")
+        from reflexkernel.perception.ears_witness import start_ears_witness
+
+        witness = start_ears_witness(ears)
+        if witness is not None:
+            print(f"Ears witness record: {witness.path}")
 
     if not args.no_kernel_start:
         kernel.start()
@@ -201,6 +207,8 @@ def main() -> int:
         finally:
             if ears is not None:
                 ears.stop()
+            if witness is not None:
+                witness.stop()
             if kernel._running:
                 kernel.stop()
             print("ReflexKernel server shutdown complete.")
@@ -220,6 +228,8 @@ def main() -> int:
         finally:
             if ears is not None:
                 ears.stop()
+            if witness is not None:
+                witness.stop()
             if kernel._running:
                 kernel.stop()
             print("ReflexKernel server shutdown complete.")

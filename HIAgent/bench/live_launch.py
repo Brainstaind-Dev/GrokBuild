@@ -12,6 +12,7 @@ SIGTERM to Saddle (SIGKILL only after a timeout).
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -30,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional
 _REPO = Path(__file__).resolve().parents[2]
 _RK = _REPO / "EmbodI" / "ReflexKernel"
 DEFAULT_SADDLE_CONFIG = _RK / "configs" / "front_fsr_4ch_live.yaml"
+LIVE_EARS_SADDLE_CONFIG = _RK / "configs" / "front_fsr_4ch_live_ears.yaml"
 
 
 def lan_ip() -> str:
@@ -102,8 +104,12 @@ def _child_setup() -> None:
 
 
 class SaddleChild:
-    def __init__(self, cmd: List[str], api_key: str, cwd: Path = _RK) -> None:
+    def __init__(
+        self, cmd: List[str], api_key: str, cwd: Path = _RK, run_env: Optional[Dict[str, str]] = None
+    ) -> None:
         env = dict(os.environ)
+        if run_env:
+            env.update(run_env)
         env["REFLEXKERNEL_API_KEY"] = api_key
         env["PYTHONUNBUFFERED"] = "1"
         self.proc = subprocess.Popen(
@@ -174,12 +180,16 @@ def wait_for_saddle(child: SaddleChild, base_url: str, timeout: float) -> Dict[s
 
 
 def write_digest(jsonl: Path) -> Optional[Path]:
-    from HIAgent.bench.summarize import load_records, render_markdown
+    from HIAgent.bench.summarize import load_records, render_ears_section, render_markdown
 
     if not jsonl.is_file():
         return None
     out = jsonl.with_suffix(".md")
-    out.write_text(render_markdown(load_records(jsonl), source=str(jsonl)), encoding="utf-8")
+    md = render_markdown(load_records(jsonl), source=str(jsonl))
+    ears = render_ears_section(jsonl)
+    if ears:
+        md = md.rstrip("\n") + "\n\n" + "\n".join(ears).rstrip() + "\n"
+    out.write_text(md, encoding="utf-8")
     return out
 
 
@@ -191,6 +201,11 @@ def add_live_arguments(bench: Any) -> None:
         help="Also start standalone Saddle on the live 4-ch ADS1115 config with the background tick, then the bench",
     )
     g.add_argument("--saddle-config", default=str(DEFAULT_SADDLE_CONFIG), help="Saddle config for --live")
+    g.add_argument(
+        "--ears",
+        action="store_true",
+        help="With --live, start Saddle on the opt-in live ears config (front_fsr_4ch_live_ears.yaml) so the sitting leaves an ears witness record",
+    )
     g.add_argument("--saddle-port", type=int, default=None, help="Saddle port for --live (default: a free port)")
     g.add_argument("--tick-hz", type=float, default=5.0, help="Saddle background tick rate for --live (default 5; 0 disables)")
     g.add_argument("--saddle-timeout", type=float, default=60.0, help="Seconds to wait for Saddle /health (default 60)")
@@ -213,6 +228,8 @@ def run_live(
         print("[launch] --tick-hz must be a finite number >= 0", file=sys.stderr)
         return 2
     config = Path(args.saddle_config)
+    if getattr(args, "ears", False) and config == DEFAULT_SADDLE_CONFIG:
+        config = LIVE_EARS_SADDLE_CONFIG
     if not config.is_file():
         print("[launch] Saddle config not found: " + str(config), file=sys.stderr)
         return 2
@@ -231,7 +248,9 @@ def run_live(
 
     print("=== Embodi live bench (Saddle + Direct LAN bench) ===", flush=True)
     print("[launch] starting Saddle: " + " ".join(cmd[1:]), flush=True)
-    child = SaddleChild(cmd, api_key)
+    log_dir = Path(args.log_dir) if args.log_dir else _REPO / "logs" / "bench"
+    run_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    child = SaddleChild(cmd, api_key, run_env={"EMBODI_BENCH_RUN_STAMP": run_stamp, "EMBODI_BENCH_LOG_DIR": str(log_dir)})
     print("[launch] Saddle pid " + str(child.pid), flush=True)
 
     recorder = None
@@ -253,9 +272,8 @@ def run_live(
         agent = agent_factory(cfg)
         agent.start()
 
-        log_dir = Path(args.log_dir) if args.log_dir else _REPO / "logs" / "bench"
         token = args.token if args.token else token_from_env()
-        recorder = BenchSessionRecorder(log_dir)
+        recorder = BenchSessionRecorder(log_dir, stamp=run_stamp)
         recorder.session_start(backend="saddle", model=cfg.model, saddle_url=saddle_url, poll_hz=args.poll_hz)
         app = create_bench_app(
             agent,

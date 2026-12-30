@@ -60,10 +60,11 @@ class BenchSessionRecorder:
         *,
         force_log_delta: float = FORCE_LOG_DELTA,
         heartbeat_sec: float = HEARTBEAT_SEC,
+        stamp: Optional[str] = None,
     ):
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.path = self.log_dir / f"bench_{stamp}.jsonl"
         self.force_log_delta = float(force_log_delta)
         self.heartbeat_sec = float(heartbeat_sec)
