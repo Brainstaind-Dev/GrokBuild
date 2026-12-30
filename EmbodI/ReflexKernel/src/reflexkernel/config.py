@@ -77,6 +77,9 @@ class LiveAuditoryConfig(BaseModel):
     """Opt-in live stereo ears on a separate auditory path. Default off."""
 
     enabled: bool = False
+    # Policy at the point auditory items enter the mind's experience.
+    # "pass_through" is the default and matches how touch is presented now.
+    mind_policy: str = "pass_through"
 
 
 class PerceptionConfig(BaseModel):
@@ -259,7 +262,10 @@ def load_config(path: Optional[str | Path] = None, overrides: Optional[Dict[str,
                 # flat kernel keys etc.
                 cfg_dict[rest] = _maybe_coerce(val)
 
-    return ReflexKernelConfig(**cfg_dict)
+    cfg = ReflexKernelConfig(**cfg_dict)
+    global _LOADED_AUDITORY_MIND_POLICY
+    _LOADED_AUDITORY_MIND_POLICY = cfg.perception.live_auditory.mind_policy
+    return cfg
 
 
 def _maybe_coerce(val: str) -> Any:
@@ -281,3 +287,11 @@ def save_config(cfg: ReflexKernelConfig, path: str | Path) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("w", encoding="utf-8") as f:
         yaml.safe_dump(cfg.to_dict(), f, sort_keys=False, default_flow_style=False)
+
+
+_LOADED_AUDITORY_MIND_POLICY = "pass_through"
+
+
+def loaded_auditory_mind_policy() -> str:
+    """mind_policy from the last ReflexKernel config loaded in this process."""
+    return _LOADED_AUDITORY_MIND_POLICY

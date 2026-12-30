@@ -10,8 +10,9 @@ import json
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 # Ensure repo root importable when loaded from ReflexKernel tree
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -70,10 +71,73 @@ def experience_to_dict(update: Any) -> Optional[Dict[str, Any]]:
     if update is None:
         return None
     if hasattr(update, "model_dump"):
-        return update.model_dump(mode="json")
-    if hasattr(update, "dict"):
-        return update.dict()
-    return None
+        exp = update.model_dump(mode="json")
+    elif hasattr(update, "dict"):
+        exp = update.dict()
+    else:
+        return None
+    return _attach_auditory(exp)
+
+
+# Placeholder, for Bob to set: maximum number of auditory items kept for recall.
+# The default matches Stream A's existing deque, STREAM_A_LOG_HOPS = 6000 in
+# reflexkernel.perception.auditory_hop_tee. It introduces no new number.
+AUDITORY_RECALL_MAX_ITEMS: int = 6000
+
+# Recall ring buffer for auditory items the policy chose to keep. Separate from
+# SensoryUpdate memory and from the Sensation schema. When full, the oldest item
+# is dropped. Hops and gaps share the same slots; gaps have no special retention.
+_AUDITORY_RECALL: Deque[Dict[str, Any]] = deque(maxlen=AUDITORY_RECALL_MAX_ITEMS)
+_AUDITORY_HELD: List[Dict[str, Any]] = []
+_AUDITORY_LOCK = threading.Lock()
+
+
+def auditory_recall() -> List[Dict[str, Any]]:
+    with _AUDITORY_LOCK:
+        return [dict(item) for item in _AUDITORY_RECALL]
+
+
+def reset_auditory_recall() -> None:
+    with _AUDITORY_LOCK:
+        _AUDITORY_RECALL.clear()
+
+
+def _configured_mind_policy() -> str:
+    """Policy name from the ReflexKernel config loaded in this process."""
+    try:
+        from reflexkernel.config import loaded_auditory_mind_policy
+        return str(loaded_auditory_mind_policy() or "pass_through")
+    except Exception:
+        return "pass_through"
+
+
+def _attach_auditory(exp: Dict[str, Any]) -> Dict[str, Any]:
+    """Add auditory items beside touch. No-op when the live ears are not running."""
+    try:
+        from reflexkernel.perception.live_auditory_path import active_live_auditory_path
+    except Exception:
+        return exp
+    path = active_live_auditory_path()
+    if path is None:
+        return exp
+    from SensoryCortex.auditory_mind_policy import auditory_mind_policy
+
+    items = path.drain_mind_items()
+    policy_name = _configured_mind_policy()
+    decision = auditory_mind_policy(policy_name).decide(items)
+    global _AUDITORY_HELD
+    with _AUDITORY_LOCK:
+        _AUDITORY_RECALL.extend(decision.kept)
+        if items:
+            _AUDITORY_HELD = list(decision.held)
+        held = list(_AUDITORY_HELD)
+    exp = dict(exp)
+    exp["auditory"] = {
+        "modality": "auditory",
+        "policy": policy_name,
+        "held": held,
+    }
+    return exp
 
 
 class SaddleEventConsumer:

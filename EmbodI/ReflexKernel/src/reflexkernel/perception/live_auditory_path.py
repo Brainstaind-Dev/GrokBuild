@@ -59,6 +59,7 @@ class LiveAuditoryPath:
         self.absent_tee: Optional[HopTee] = None
         self.steps = 0
         self.hush_markers = 0
+        self._mind_sub = None
 
     @property
     def adapter(self) -> Optional[ICS43434Stereo48kAdapter]:
@@ -79,8 +80,11 @@ class LiveAuditoryPath:
             if device is None:
                 return self._absent(why or "live stereo ears absent")
         adapter = ICS43434Stereo48kAdapter(self._bus, device=device)
+        # Subscribe before connect so the EAR_OPENED gap is not missed.
+        self._mind_sub = adapter.hop_tee.subscribe("mind")
         if not adapter.connect():
             adapter.close()
+            self._mind_sub = None
             return self._absent("live stereo input did not connect")
         self._adapter = adapter
         self._device = device
@@ -90,12 +94,15 @@ class LiveAuditoryPath:
             target=self._run, name="live-auditory-path", daemon=True
         )
         self._thread.start()
+        _register(self)
         return self.status
 
     def _absent(self, why: str) -> LiveAuditoryStatus:
         self.absent_tee = HopTee(provenance="hardware", source_path=SOURCE_PATH_STEREO)
+        self._mind_sub = self.absent_tee.subscribe("mind")
         self.absent_tee.publish_gap(REASON_EARS_ABSENT, why)
         self.status = LiveAuditoryStatus(STATUS_ABSENT, why, device=None)
+        _register(self)
         return self.status
 
     def _run(self) -> None:
@@ -127,6 +134,7 @@ class LiveAuditoryPath:
                     break
 
     def stop(self) -> LiveAuditoryStatus:
+        _register(None)
         self._stop.set()
         adapter = self._adapter
         if adapter is not None:
@@ -140,3 +148,73 @@ class LiveAuditoryPath:
         elif adapter is not None:
             self.status = LiveAuditoryStatus(STATUS_CLOSED, self.status.reason, device=self._device)
         return self.status
+
+
+    def drain_mind_items(self) -> list:
+        """New auditory items since the last mind read. Labeled auditory, never touch.
+
+        Felt hops carry the Stream A hold and mono envelope.
+        Left/right envelopes are not in Stream A and are not derived here.
+        Gaps keep their reason (EAR_OPENED, READ_ERROR, EARS_ABSENT, TEE_OVERRUN).
+        Only hardware provenance is returned.
+        """
+        sub = self._mind_sub
+        tee = self.hop_tee
+        if sub is None or tee is None:
+            return []
+        with self._lock:
+            fresh = list(sub.drain())
+            stream_a = list(tee.snapshot_stream_a())
+        by_index = {int(r.header.hop_index): r for r in stream_a}
+        out = []
+        for rec in fresh:
+            if rec.header.provenance != "hardware":
+                continue
+            idx = int(rec.header.hop_index)
+            a = by_index.get(idx)
+            reason = rec.reason
+            if reason is not None and not isinstance(reason, str):
+                reason = getattr(reason, "name", str(reason))
+            item = {
+                "modality": "auditory",
+                "source_path": rec.header.source_path,
+                "provenance": rec.header.provenance,
+                "hop_index": idx,
+            }
+            gap = bool(rec.is_gap) or (a is not None and not a.ok)
+            if gap:
+                if a is not None and a.reason is not None and not rec.is_gap:
+                    reason = a.reason if isinstance(a.reason, str) else getattr(a.reason, "name", str(a.reason))
+                item.update({
+                    "kind": "gap",
+                    "reason": reason,
+                    "error": rec.error,
+                    "hold": None,
+                    "envelope": None,
+                })
+            else:
+                pattern = a.pattern if a is not None else None
+                item.update({
+                    "kind": "hop",
+                    "reason": None,
+                    "hold": None if pattern is None else pattern.get("hold"),
+                    "envelope": None if pattern is None else pattern.get("envelope"),
+                })
+            out.append(item)
+        return out
+
+
+_ACTIVE: Optional["LiveAuditoryPath"] = None
+_ACTIVE_LOCK = threading.Lock()
+
+
+def active_live_auditory_path() -> Optional["LiveAuditoryPath"]:
+    with _ACTIVE_LOCK:
+        return _ACTIVE
+
+
+def _register(path: Optional["LiveAuditoryPath"]) -> None:
+    global _ACTIVE
+    with _ACTIVE_LOCK:
+        _ACTIVE = path
+
