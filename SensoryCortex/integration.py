@@ -10,8 +10,9 @@ import json
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 # Ensure repo root importable when loaded from ReflexKernel tree
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -78,9 +79,15 @@ def experience_to_dict(update: Any) -> Optional[Dict[str, Any]]:
     return _attach_auditory(exp)
 
 
-# Recall store for auditory items the policy chose to keep. Separate from
-# SensoryUpdate memory and from the Sensation schema.
-_AUDITORY_RECALL: List[Dict[str, Any]] = []
+# Placeholder, for Bob to set: maximum number of auditory items kept for recall.
+# The default matches Stream A's existing deque, STREAM_A_LOG_HOPS = 6000 in
+# reflexkernel.perception.auditory_hop_tee. It introduces no new number.
+AUDITORY_RECALL_MAX_ITEMS: int = 6000
+
+# Recall ring buffer for auditory items the policy chose to keep. Separate from
+# SensoryUpdate memory and from the Sensation schema. When full, the oldest item
+# is dropped. Hops and gaps share the same slots; gaps have no special retention.
+_AUDITORY_RECALL: Deque[Dict[str, Any]] = deque(maxlen=AUDITORY_RECALL_MAX_ITEMS)
 _AUDITORY_HELD: List[Dict[str, Any]] = []
 _AUDITORY_LOCK = threading.Lock()
 

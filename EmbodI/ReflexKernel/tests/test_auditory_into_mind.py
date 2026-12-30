@@ -229,3 +229,68 @@ def test_reconnect_gap_reaches_experience_as_read_error_then_ear_opened():
         assert reasons.index("READ_ERROR") < len(reasons) - 1
     finally:
         path.stop()
+
+
+def test_auditory_recall_keeps_only_newest_items_in_order():
+    from reflexkernel.perception.auditory_hop_tee import DEFAULT_QUEUE_HOPS, HOP, STREAM_A_LOG_HOPS
+    from SensoryCortex.integration import AUDITORY_RECALL_MAX_ITEMS
+
+    assert AUDITORY_RECALL_MAX_ITEMS == STREAM_A_LOG_HOPS
+    cap = AUDITORY_RECALL_MAX_ITEMS
+
+    reset_auditory_recall()
+    path = LiveAuditoryPath(bus=ics.FakeI2SPCMBus(tone_frames(2), fail_open=True))
+    cortex = try_create_cortex(mode="embedded")
+    update = cortex.process_coherent_input(
+        {
+            "sensations": [],
+            "body_state": {},
+            "affective": {"valence": 0.0, "arousal": 0.1},
+        },
+        force=True,
+    )
+
+    published = []
+
+    def record():
+        exp = experience_to_dict(update)
+        published.extend(exp["auditory"]["held"])
+
+    try:
+        path.start()
+        record()  # initial EARS_ABSENT gap
+        tee = path.hop_tee
+        total = cap + DEFAULT_QUEUE_HOPS // 2
+        hop = np.zeros(HOP, dtype=np.float64)
+        while len(published) < total:
+            count = min(DEFAULT_QUEUE_HOPS, total - len(published))
+            for _ in range(count):
+                idx = tee.next_hop_index
+                if idx % 10 == 0:
+                    tee.publish_gap("READ_ERROR", "test gap")
+                else:
+                    tee.publish_hop(hop, {"hold": "empty", "envelope": 0.0})
+            before = len(published)
+            record()
+            assert len(published) - before == count
+            if len(published) < cap:
+                assert auditory_recall() == published
+
+        assert len(published) == total
+        recall = auditory_recall()
+        assert len(recall) == cap
+        assert recall == published[-cap:]
+        assert [i["hop_index"] for i in recall] == list(range(total - cap, total))
+        assert any(i["kind"] == "gap" for i in recall)
+        assert any(i["kind"] == "hop" for i in recall)
+
+        # A newer gap evicts the oldest item just like a hop does.
+        tee.publish_gap("READ_ERROR", "newest gap")
+        record()
+        recall = auditory_recall()
+        assert len(recall) == cap
+        assert recall == published[-cap:]
+        assert recall[-1]["kind"] == "gap" and recall[-1]["error"] == "newest gap"
+    finally:
+        path.stop()
+        reset_auditory_recall()

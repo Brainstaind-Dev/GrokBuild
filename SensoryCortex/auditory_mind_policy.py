@@ -2,11 +2,13 @@
 
 AuditoryMindPolicy decides, for each batch of new auditory items, what is
 held in the moment (shown on this experience) and what is kept for recall
-(stored on the cortex auditory recall list).
+(stored on the cortex auditory recall ring buffer).
 
 The default, PassThroughAuditoryPolicy ("pass_through"), holds every new
-item in the moment and keeps every new item for recall. That is the
-simplest pass-through: nothing is filtered, delayed, or summarized.
+item in the moment and sends every new item to recall. Nothing is filtered,
+delayed, or summarized by the policy. Recall keeps only the newest
+AUDITORY_RECALL_MAX_ITEMS items (a placeholder for Bob to set); hops and
+gaps are stored and evicted alike.
 
 Select another registered policy with
 perception.live_auditory.mind_policy in the ReflexKernel config.
