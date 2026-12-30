@@ -282,6 +282,54 @@ def render_markdown(records: List[Dict[str, Any]], source: str = "") -> str:
     return "\n".join(L).rstrip() + "\n"
 
 
+def ears_path_for(bench_jsonl: str | Path) -> Path:
+    """Sibling ears witness file for a bench log: bench_<UTC>.jsonl -> ears_<UTC>.jsonl."""
+    p = Path(bench_jsonl)
+    name = p.name
+    if name.startswith("bench_"):
+        name = "ears_" + name[len("bench_"):]
+    return p.with_name(name)
+
+
+def ears_summary(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Hop count, holds per state, gaps by kind, envelope max per channel."""
+    hops = 0
+    holds: Dict[str, int] = {}
+    gaps: Dict[str, int] = {}
+    env_max: Dict[str, float] = {}
+    for r in records:
+        if r.get("ok"):
+            hops += 1
+            hold = r.get("hold")
+            if hold is not None:
+                holds[str(hold)] = holds.get(str(hold), 0) + 1
+            env = r.get("envelope")
+            if isinstance(env, (int, float)) and not isinstance(env, bool):
+                ch = str((r.get("header") or {}).get("source_path") or "unknown")
+                env_max[ch] = max(env_max.get(ch, float("-inf")), float(env))
+        else:
+            reason = str(r.get("reason") or "unknown")
+            n = 1
+            if r.get("gap_hop_start") is not None and r.get("gap_hop_end") is not None:
+                n = int(r["gap_hop_end"]) - int(r["gap_hop_start"]) + 1
+            gaps[reason] = gaps.get(reason, 0) + n
+    return {"hops": hops, "holds": holds, "gaps": gaps, "envelope_max": env_max}
+
+
+def render_ears_section(bench_jsonl: str | Path) -> List[str]:
+    path = ears_path_for(bench_jsonl)
+    if not path.is_file():
+        return []
+    s = ears_summary(load_records(path))
+    L = ["## Ears witness", "", f"- Ears log: `{path}`"]
+    L.append(f"- Hops heard: {s['hops']}")
+    L.append("- Holds per state: " + (", ".join(f"{k} {v}" for k, v in s["holds"].items()) or "none"))
+    L.append("- Gaps by kind: " + (", ".join(f"{k} {v}" for k, v in s["gaps"].items()) or "none"))
+    L.append("- Envelope max per channel: " + (", ".join(f"{k} {_num(v)}" for k, v in s["envelope_max"].items()) or "n/a"))
+    L.append("")
+    return L
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(description="Render a Markdown digest of a bench JSONL session log")
     p.add_argument("jsonl", help="Path to bench_YYYYMMDDTHHMMSSZ.jsonl")
@@ -292,6 +340,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"not found: {path}", file=sys.stderr)
         return 1
     md = render_markdown(load_records(path), source=str(path))
+    ears = render_ears_section(path)
+    if ears:
+        md = md.rstrip("\n") + "\n\n" + "\n".join(ears).rstrip() + "\n"
     if args.out:
         Path(args.out).write_text(md, encoding="utf-8")
         print(f"wrote {args.out}")
