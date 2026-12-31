@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from .auditory_hop_tee import HopTee
+from .kept_sounds import KEPT_SOUND_CLIP_S, SoundPreRollBuffer
 from .ics43434_adapter import (
     ICS43434Stereo48kAdapter,
     SOURCE_PATH_STEREO,
@@ -47,6 +48,7 @@ class LiveAuditoryPath:
         bus: Any = None,
         device: Optional[int] = None,
         resolve: Callable[[], tuple[Optional[int], Optional[str]]] = resolve_live_ear_device,
+        clip_seconds: float = KEPT_SOUND_CLIP_S,
     ) -> None:
         self._bus = bus
         self._device = device
@@ -60,6 +62,7 @@ class LiveAuditoryPath:
         self.steps = 0
         self.hush_markers = 0
         self._mind_sub = None
+        self.pre_roll = SoundPreRollBuffer(clip_seconds=clip_seconds)
 
     @property
     def adapter(self) -> Optional[ICS43434Stereo48kAdapter]:
@@ -79,7 +82,9 @@ class LiveAuditoryPath:
             device, why = self._resolve()
             if device is None:
                 return self._absent(why or "live stereo ears absent")
-        adapter = ICS43434Stereo48kAdapter(self._bus, device=device)
+        adapter = ICS43434Stereo48kAdapter(
+            self._bus, device=device, on_audio_hop=self.pre_roll.append
+        )
         # Subscribe before connect so the EAR_OPENED gap is not missed.
         self._mind_sub = adapter.hop_tee.subscribe("mind")
         if not adapter.connect():

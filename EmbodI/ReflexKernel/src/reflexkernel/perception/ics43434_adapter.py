@@ -30,7 +30,7 @@ No threshold numbers are introduced here.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
 
 import numpy as np
 
@@ -633,6 +633,7 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
         hop_tee: Optional[HopTee] = None,
         dc_block_hz: float = DC_BLOCK_HZ,
         device: Any = None,
+        on_audio_hop: Optional[Callable[[int, np.ndarray], None]] = None,
     ) -> None:
         super().__init__(
             bus,
@@ -662,9 +663,13 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
             "left": _StreamingDecimator3(self._taps, STEREO_DECIM),
             "right": _StreamingDecimator3(self._taps, STEREO_DECIM),
         }
+        self._on_audio_hop = on_audio_hop
         self._pending: Dict[str, List[np.ndarray]] = {"left": [], "right": [], "mono": []}
+        self._pending_48k: List[np.ndarray] = []
+        self._last_taken_48k: Optional[np.ndarray] = None
         self._live_flags: List[Tuple[int, bool, bool]] = []  # (mono samples, left_live, right_live)
         self.last_stereo_hop: Optional[StereoHop] = None
+        self.last_stereo_48k: Optional[np.ndarray] = None
         self._hush_remaining = 0
         self._reset_stream()
 
@@ -704,10 +709,13 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
             self._dec[ear].reset()
             self._dec[ear]._drop = drop
         self._pending = {"left": [], "right": [], "mono": []}
+        self._pending_48k = []
+        self._last_taken_48k = None
         self._pending16 = self._pending["mono"]
         self._pending_n = 0
         self._live_flags = []
         self.last_stereo_hop = None
+        self.last_stereo_48k = None
 
     def _validate(
         self, frames: Any
@@ -738,8 +746,10 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
         right_live = not bool(np.all(raw_stereo[:, 1] == 0))
         x = decode_s32le_stereo(raw_stereo)
         out: Dict[str, np.ndarray] = {}
+        dc48: Dict[str, np.ndarray] = {}
         for k, ear in enumerate(("left", "right")):
             y = self._dc[ear].process(x[:, k])
+            dc48[ear] = y
             out[ear] = self._dec[ear].process(y)
         left, right = out["left"], out["right"]
         if left_live and right_live:
@@ -752,6 +762,9 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
         self._pending["left"].append(left[:n])
         self._pending["right"].append(right[:n])
         self._pending["mono"].append(mono[:n])
+        if n > 0:
+            n48 = n * STEREO_DECIM
+            self._pending_48k.append(np.stack([dc48["left"], dc48["right"]], axis=1)[-n48:])
         self._live_flags.append((n, left_live, right_live))
         self._pending_n += n
 
@@ -762,6 +775,14 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
             hops[key] = buf[: core.HOP]
             rest = buf[core.HOP:]
             self._pending[key] = [rest] if len(rest) else []
+        if self._pending_48k:
+            buf48 = np.concatenate(self._pending_48k, axis=0)
+            n48 = core.HOP * STEREO_DECIM
+            self._last_taken_48k = buf48[:n48]
+            rest48 = buf48[n48:]
+            self._pending_48k = [rest48] if len(rest48) else []
+        else:
+            self._last_taken_48k = None
         self._pending16 = self._pending["mono"]
         self._pending_n = len(self._pending["mono"][0]) if self._pending["mono"] else 0
         # Liveness over the blocks that produced this hop's samples.
@@ -782,6 +803,7 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
 
     def _fault(self, reason: ResidualReason, error: str) -> AuditoryCaptureStep:
         self.last_stereo_hop = None
+        self.last_stereo_48k = None
         return super()._fault(reason, error)
 
     def step(self) -> AuditoryCaptureStep:
@@ -824,6 +846,13 @@ class ICS43434Stereo48kAdapter(ICS43434CaptureAdapter):
             left=left, right=right, mono=mono,
             left_live=left_live, right_live=right_live,
         )
+        if self._last_taken_48k is not None and len(self._last_taken_48k) > 0:
+            pcm16 = np.clip(np.round(self._last_taken_48k * 32767.0), -32768, 32767).astype("<i2")
+            self.last_stereo_48k = pcm16
+            if self._on_audio_hop is not None:
+                self._on_audio_hop(self.hop_tee.next_hop_index - 1, pcm16)
+        else:
+            self.last_stereo_48k = None
         return AuditoryCaptureStep(
             ok=True, pattern=pattern, reason=None, error=None,
             provenance=self.provenance, source_path=self.source_path,
