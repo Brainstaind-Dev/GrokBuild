@@ -85,7 +85,7 @@ class ToolRegistry:
             }
         raw = self.backend.feel(force=bool(force))
         # Feel-Mind: LLM sees feel_line only. Full pattern is logged by the agent.
-        from HIAgent.llm.prompts import extract_feel_line
+        from HIAgent.llm.prompts import extract_feel_line, extract_heard_line
 
         if raw.get("ok") is False:
             return raw
@@ -94,6 +94,9 @@ class ToolRegistry:
             "force": bool(force),
             "feel_line": extract_feel_line(raw),
         }
+        heard = extract_heard_line(raw)
+        if heard:
+            out["heard_line"] = heard
         if raw.get("gated"):
             out["gated"] = True
         if raw.get("paused"):

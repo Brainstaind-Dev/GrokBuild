@@ -119,6 +119,9 @@ def _attach_auditory(exp: Dict[str, Any]) -> Dict[str, Any]:
         return exp
     path = active_live_auditory_path()
     if path is None:
+        from SensoryCortex.heard import reset_heard_state
+
+        reset_heard_state()
         return exp
     from SensoryCortex.auditory_mind_policy import auditory_mind_policy
 
@@ -137,6 +140,15 @@ def _attach_auditory(exp: Dict[str, Any]) -> Dict[str, Any]:
         "policy": policy_name,
         "held": held,
     }
+    # H-ao (a) / H-ap (b): heard line beside touch, and onset cues into delta.
+    from SensoryCortex.heard import add_cues_to_delta, current_heard_line, observe_auditory
+
+    cues = observe_auditory(items)
+    line = current_heard_line()
+    if line is not None:
+        exp["auditory"]["heard_line"] = line
+    if cues:
+        exp["delta_from_last"] = add_cues_to_delta(exp.get("delta_from_last"), cues)
     return exp
 
 
