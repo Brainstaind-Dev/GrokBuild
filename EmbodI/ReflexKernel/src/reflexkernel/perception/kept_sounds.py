@@ -25,6 +25,7 @@ this storage format.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import threading
@@ -59,6 +60,9 @@ CLIP_AUDIO_SOURCE: str = "ics43434_stereo_48k_dc_blocked"
 ENV_KEPT_SOUNDS_DIR = "EMBODI_KEPT_SOUNDS_DIR"
 
 _REPO = Path(__file__).resolve().parents[5]
+
+# Serializes the cap check and the writes of every keep_sound call.
+_KEEP_LOCK = threading.Lock()
 
 
 def default_kept_sounds_dir() -> Path:
@@ -179,6 +183,22 @@ def keep_sound(
     Does not drain the live mind queue or take pending wake cues.
     Refuses without deleting when KEPT_SOUND_MAX_ITEMS is reached.
     """
+    with _KEEP_LOCK:
+        try:
+            return _keep_sound(note=note, path=path, keep_dir=keep_dir, max_items=max_items)
+        except FileExistsError as exc:
+            return {"ok": False, "error": f"kept sound already exists; nothing was overwritten: {exc}"}
+        except OSError as exc:
+            return {"ok": False, "error": f"could not save kept sound: {exc}"}
+
+
+def _keep_sound(
+    *,
+    note: Optional[str] = None,
+    path: Optional[Any] = None,
+    keep_dir: Optional[Path] = None,
+    max_items: Optional[int] = None,
+) -> Dict[str, Any]:
     target_dir = Path(keep_dir) if keep_dir is not None else default_kept_sounds_dir()
     cap = KEPT_SOUND_MAX_ITEMS if max_items is None else int(max_items)
     existing = _list_sidecars(target_dir)
@@ -206,33 +226,53 @@ def keep_sound(
             "error": "live ears are not running; no sound to keep",
         }
 
+    state = getattr(getattr(ears, "status", None), "state", None)
+    if state != "listening":
+        return {
+            "ok": False,
+            "error": f"live ears are not listening ({state or 'unknown'}); no sound kept",
+        }
+
     pre_roll = getattr(ears, "pre_roll", None)
     audio_hops: List[Tuple[int, np.ndarray]] = pre_roll.snapshot() if pre_roll is not None else []
+    if not audio_hops:
+        return {
+            "ok": False,
+            "error": "no recent audio in the pre-roll buffer; no sound kept",
+        }
+    audio_hops = sorted(audio_hops, key=lambda h: h[0])
     tee = getattr(ears, "hop_tee", None)
     stream_a = tee.snapshot_stream_a() if tee is not None else []
 
-    if audio_hops:
-        first_hop: Optional[int] = audio_hops[0][0]
-        window_records = [r for r in stream_a if int(r.header.hop_index) >= first_hop]
-    else:
-        first_hop = None
-        window_records = list(stream_a)
+    first_hop: Optional[int] = audio_hops[0][0]
+    window_records = [r for r in stream_a if int(r.header.hop_index) >= first_hop]
 
     pcm_by_hop = {idx: arr for idx, arr in audio_hops}
-    used_hops = set()
+    records_by_hop = {int(r.header.hop_index): r for r in window_records}
     chunks: List[np.ndarray] = []
     gaps: List[Dict[str, Any]] = []
+    unmatched_hops: List[Dict[str, Any]] = []
+    hops_without_audio: List[Dict[str, Any]] = []
     envelope_series: List[Optional[float]] = []
+    envelope_hop_indices: List[int] = []
     frame_cursor = 0
 
-    for rec in window_records:
-        idx = int(rec.header.hop_index)
-        if rec.ok:
-            arr = pcm_by_hop.get(idx)
+    for idx in sorted(set(pcm_by_hop) | set(records_by_hop)):
+        rec = records_by_hop.get(idx)
+        arr = pcm_by_hop.get(idx)
+        envelope_hop_indices.append(idx)
+        if rec is None:
+            # Audio with no matching Stream A record: keep it in place and say so.
+            unmatched_hops.append({"hop_index": idx, "after_frame": frame_cursor})
+            chunks.append(arr)
+            frame_cursor += int(arr.shape[0])
+            envelope_series.append(None)
+        elif rec.ok:
             if arr is not None:
                 chunks.append(arr)
                 frame_cursor += int(arr.shape[0])
-                used_hops.add(idx)
+            else:
+                hops_without_audio.append({"hop_index": idx, "after_frame": frame_cursor})
             pat = rec.pattern if isinstance(rec.pattern, dict) else {}
             env = pat.get("envelope")
             envelope_series.append(round(float(env), 4) if env is not None else None)
@@ -248,11 +288,6 @@ def keep_sound(
                 }
             )
             envelope_series.append(None)
-
-    for idx, arr in audio_hops:
-        if idx not in used_hops:
-            chunks.append(arr)
-            frame_cursor += int(arr.shape[0])
 
     if chunks:
         pcm = np.concatenate(chunks, axis=0)
@@ -274,14 +309,14 @@ def keep_sound(
     sha_path = target_dir / f"{stem}.wav.sha256"
     json_path = target_dir / f"{stem}.json"
 
-    with wave.open(str(wav_path), "wb") as wf:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
         wf.setnchannels(CLIP_CHANNELS)
         wf.setsampwidth(CLIP_SAMPLE_WIDTH)
         wf.setframerate(CLIP_SAMPLE_RATE)
         wf.writeframes(pcm.tobytes())
-
-    sha256 = hashlib.sha256(wav_path.read_bytes()).hexdigest()
-    sha_path.write_text(f"{sha256}  {wav_path.name}\n", encoding="utf-8")
+    wav_bytes = buf.getvalue()
+    sha256 = hashlib.sha256(wav_bytes).hexdigest()
 
     clean_note = str(note).strip() if note is not None and str(note).strip() else None
     duration_s = round(float(pcm.shape[0]) / float(CLIP_SAMPLE_RATE), 4)
@@ -295,7 +330,10 @@ def keep_sound(
         "presence_held": presence_held,
         "heard_line": heard_line,
         "gaps": gaps,
+        "unmatched_hops": unmatched_hops,
+        "hops_without_audio": hops_without_audio,
         "envelope_series": envelope_series,
+        "envelope_hop_indices": envelope_hop_indices,
         "clip": {
             "id": sound_id,
             "filename": wav_path.name,
@@ -310,9 +348,40 @@ def keep_sound(
             "audio_source": CLIP_AUDIO_SOURCE,
         },
     }
-    json_path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
+    files = [
+        (wav_path, wav_bytes),
+        (sha_path, f"{sha256}  {wav_path.name}\n".encode("utf-8")),
+        (json_path, (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode("utf-8")),
+    ]
+    _write_kept_files(files)
     return {"ok": True, "kept": record}
+
+
+def _write_kept_files(files: List[Tuple[Path, bytes]]) -> None:
+    """Publish a kept sound atomically per file; remove only our own files on failure."""
+    owned: List[Path] = []
+    temps: List[Path] = []
+    try:
+        # Reserve every final name exclusively so an id collision never overwrites.
+        for final, _ in files:
+            with open(final, "xb"):
+                pass
+            owned.append(final)
+        for final, data in files:
+            temp = final.with_name(f".{final.name}.{uuid.uuid4().hex}.tmp")
+            with open(temp, "xb") as fp:
+                temps.append(temp)
+                fp.write(data)
+            os.replace(temp, final)
+            temps.remove(temp)
+    except OSError:
+        for leftover in temps + owned:
+            try:
+                leftover.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def recall_sound(

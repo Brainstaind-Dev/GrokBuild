@@ -169,8 +169,10 @@ def deliver_auditory_cues(exp: Optional[Dict[str, Any]]) -> Optional[Dict[str, A
     """
     from SensoryCortex.heard import add_cues_to_delta, deliver_pending_cues
 
+    if not isinstance(exp, dict):
+        return exp  # nothing to deliver on; keep the cues for the next real read
     cues = deliver_pending_cues()
-    if not cues or not isinstance(exp, dict):
+    if not cues:
         return exp
     out = dict(exp)
     out["delta_from_last"] = add_cues_to_delta(out.get("delta_from_last"), cues)

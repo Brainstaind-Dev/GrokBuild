@@ -495,6 +495,7 @@ def cortex_get_experience(force: bool = False) -> str:
         return _json({
             "ok": True,
             "cortex_attached": True,
+            # Keeps auditory cues pending but never delivers them, because MCP isn't HI-facing.
             "experience": experience_to_dict(update),
             "gated": update is None,
         })
