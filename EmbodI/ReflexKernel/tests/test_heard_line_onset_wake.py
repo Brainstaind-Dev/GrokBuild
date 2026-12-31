@@ -169,7 +169,7 @@ def test_w2_quiet_then_presence_wakes_once_on_edge():
         assert res["experience"]["auditory"]["heard_line"] == "heard: a sound present"
 
 
-def test_w3_presence_held_steady_no_wake_storm_and_repeats_habituate():
+def test_w3_presence_held_steady_no_wake_storm_and_short_pause_no_rewake():
     a = agent()
     frames = np.concatenate([seg(20, QUIET), seg(20, TONE), seg(20, QUIET), seg(20, TONE)])
     with Ears(frames) as e:
@@ -189,8 +189,8 @@ def test_w3_presence_held_steady_no_wake_storm_and_repeats_habituate():
             else:
                 wake(a, res)
         assert steady_wakes == 0
-        assert heard.AUDITORY_HABITUATION_COUNT == 1
-        assert onset_reads == 1  # second onset habituated by the placeholder count
+        assert not hasattr(heard, "AUDITORY_HABITUATION_COUNT")
+        assert onset_reads == 1  # second onset follows ~1 s of quiet, inside the 20 s pause
 
 
 def test_w4_presence_then_quiet_wakes_only_if_omission_wakes():
@@ -206,7 +206,7 @@ def test_w4_presence_then_quiet_wakes_only_if_omission_wakes():
         res = feel()
         delta = str(res["experience"].get("delta_from_last"))
         assert "auditory" not in delta
-        assert res["experience"]["auditory"]["heard_line"] in ("heard: sound stopped", "heard: quiet")
+        assert res["experience"]["auditory"]["heard_line"] == "heard: quiet, presence held"
         assert wake(a, res) is False
 
 
@@ -263,3 +263,129 @@ def test_w6_touch_and_hearing_edges_stay_separate():
         assert a.should_wake(hearing_only) is True
         neither = {"ok": True, "experience": dict(exp, delta_from_last="stable")}
         assert a.should_wake(neither) is False
+
+
+# ---- revision 12-30: re-attention, held presence, gaps, seam -----------------
+
+def hop(i, hold):
+    return {"kind": "hop", "hold": hold, "hop_index": i}
+
+
+def gap(i, reason="READ_ERROR"):
+    return {"kind": "gap", "reason": reason, "hop_index": i}
+
+
+class Timeline:
+    """Feed heard state on the hop timeline (hop_index), no audio, no sleeps."""
+
+    def __init__(self):
+        heard.reset_heard_state()
+        heard.set_presence_source(None)
+        self.i = 0
+        self.cues = 0
+
+    def run(self, n, kind, hold=None, reason="READ_ERROR"):
+        items = []
+        for _ in range(n):
+            items.append(gap(self.i, reason) if kind == "gap" else hop(self.i, hold))
+            self.i += 1
+        self.cues += heard.observe_auditory(items).count(heard.WAKE_CUE_ONSET)
+
+    def line(self):
+        return heard.current_heard_line()
+
+
+def secs(s):
+    return int(round(s / heard.HOP_SECONDS))
+
+
+def started():
+    t = Timeline()
+    t.run(1, "gap", reason="EAR_OPENED")
+    t.run(secs(5), "hop", "empty")
+    t.run(secs(2), "hop", "present")
+    assert t.cues == 1  # first onset after the ear opens always wakes
+    return t
+
+
+def test_onset_after_more_than_20s_quiet_rewakes_within_20s_does_not():
+    assert heard.AUDITORY_CONVERSATION_PAUSE_S == 20.0
+    t = started()
+    t.run(secs(15), "hop", "empty")
+    t.run(secs(1), "hop", "present")
+    assert t.cues == 1
+    t.run(secs(20), "hop", "empty")
+    t.run(secs(1), "hop", "present")
+    assert t.cues == 1  # exactly 20 s is not longer than 20 s
+    t.run(secs(20) + 1, "hop", "empty")
+    t.run(secs(1), "hop", "present")
+    assert t.cues == 2
+
+
+def test_25_minutes_quiet_after_sound_keeps_presence():
+    t = started()
+    t.run(secs(25 * 60), "hop", "empty")
+    assert t.line() == "heard: quiet, presence held"
+    assert t.cues == 1
+
+
+def test_presence_lapses_after_30_minutes_quiet_without_wake():
+    assert heard.AUDITORY_PRESENCE_HOLD_S == 1800.0
+    t = started()
+    t.run(secs(30 * 60) - 1, "hop", "empty")
+    assert t.line() == "heard: quiet, presence held"
+    t.run(1, "hop", "empty")
+    assert t.line() == "heard: quiet"
+    assert t.cues == 1
+    assert heard.AUDITORY_OMISSION_WAKES is False
+
+
+def test_gap_mid_quiet_does_not_end_presence_and_is_not_quiet():
+    t = started()
+    t.run(secs(20 * 60), "hop", "empty")
+    t.run(secs(20 * 60), "gap", reason="TEE_OVERRUN")
+    assert t.line() == "heard: ears not reached"
+    t.run(secs(15 * 60), "hop", "empty")
+    # restart after gap: 15 min < 30 min, presence still held even though
+    # 20 + 15 min of quiet hops have passed
+    assert t.line() == "heard: quiet, presence held"
+    t.run(secs(15 * 60), "hop", "empty")
+    assert t.line() == "heard: quiet"
+    assert t.cues == 1
+
+
+def test_gap_time_is_not_quiet_for_reattention():
+    t = started()
+    t.run(secs(15), "hop", "empty")
+    t.run(secs(60), "gap")
+    t.run(secs(10), "hop", "empty")
+    t.run(1, "hop", "present")
+    assert t.cues == 1  # quiet restarted after the gap: 10 s < 20 s
+
+
+def test_no_presence_before_first_sound():
+    t = Timeline()
+    t.run(1, "gap", reason="EAR_OPENED")
+    assert t.line() == "heard: ear opened"
+    t.run(secs(60), "hop", "empty")
+    assert t.line() == "heard: quiet"
+    assert t.cues == 0
+
+
+def test_presence_seam_fake_confirmer_changes_wording():
+    class FakeConfirmer:
+        def confirm_presence(self):
+            return True
+
+    assert heard.NoPresenceConfirmation().confirm_presence() is False
+    t = started()
+    t.run(secs(60), "hop", "empty")
+    assert t.line() == "heard: quiet, presence held"
+    heard.set_presence_source(FakeConfirmer())
+    try:
+        assert t.line() == "heard: quiet, someone still here"
+    finally:
+        heard.set_presence_source(None)
+    assert t.line() == "heard: quiet, presence held"
+    for bad in ("felt", "skin", "ear_L", "ear_R"):
+        assert bad not in t.line()
