@@ -717,6 +717,9 @@ def create_app(
                     exp = experience_to_dict(update) or holder.get("last_experience")
                     if exp is not None:
                         holder["last_experience"] = exp
+                        from SensoryCortex.integration import deliver_auditory_cues
+
+                        exp = deliver_auditory_cues(exp)
                         return {"ok": True, "experience": exp, "source": "sensory_cortex"}
                 except Exception as exc:
                     logger.debug("experience endpoint cortex path failed: %s", exc)

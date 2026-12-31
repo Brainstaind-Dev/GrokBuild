@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 import reflexkernel.perception.ics43434_adapter as ics
 from reflexkernel.perception.live_auditory_path import LiveAuditoryPath
 from SensoryCortex import heard
-from SensoryCortex.integration import experience_to_dict, reset_auditory_recall, try_create_cortex
+from SensoryCortex.integration import deliver_auditory_cues, experience_to_dict, reset_auditory_recall, try_create_cortex
 
 from HIAgent.llm.prompts import extract_feel_line, format_body_update, pulse_user_message
 from HIAgent.loop.agent import HigherIntelligenceAgent as HIAgent
@@ -45,7 +45,8 @@ def experience():
         {"sensations": [], "body_state": {}, "affective": {"valence": 0.0, "arousal": 0.1}},
         force=True,
     )
-    return experience_to_dict(update)
+    # The HI reads through an HI-facing feel, which delivers waiting onset cues.
+    return deliver_auditory_cues(experience_to_dict(update))
 
 
 class Ears:

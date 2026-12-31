@@ -81,7 +81,7 @@ class EmbeddedBodyBackend:
     def feel(self, force: bool = False) -> Dict[str, Any]:
         self._require()
         from SensoryCortex.adapters import drive_shared_sim, from_kernel
-        from SensoryCortex.integration import experience_to_dict
+        from SensoryCortex.integration import deliver_auditory_cues, experience_to_dict
 
         out_dict: Dict[str, Any] = {"ok": True, "force": force}
         try:
@@ -99,11 +99,11 @@ class EmbeddedBodyBackend:
                     # Gated — still return light status
                     cur = self._cortex.get_current_experience()
                     out_dict["gated"] = True
-                    out_dict["experience"] = experience_to_dict(cur)
+                    out_dict["experience"] = deliver_auditory_cues(experience_to_dict(cur))
                     out_dict["note"] = "Cortex gate skipped new package; returning last if any"
                     return out_dict
                 out_dict["gated"] = False
-                out_dict["experience"] = experience_to_dict(update)
+                out_dict["experience"] = deliver_auditory_cues(experience_to_dict(update))
             else:
                 # Fallback without cortex
                 from_k = from_kernel(self._kernel)
@@ -222,7 +222,7 @@ class EmbeddedBodyBackend:
         return {
             "ok": True,
             "count": len(items),
-            "items": [experience_to_dict(u) for u in items],
+            "items": [experience_to_dict(u, attach_auditory=False) for u in items],
         }
 
     def status(self) -> Dict[str, Any]:

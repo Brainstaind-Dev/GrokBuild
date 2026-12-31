@@ -207,3 +207,27 @@ def add_cues_to_delta(delta: Any, cues: List[str]) -> Any:
     base = str(delta or "").strip()
     extra = "; ".join(dict.fromkeys(cues))
     return f"{base}; {extra}" if base else extra
+
+
+# Delivery slot for onset cues (F1). Whoever drains and observes the ear (the
+# Saddle background tick, a feel read, anything) leaves new cues here. Only an
+# HI-facing feel read takes them, and it takes each cue exactly once.
+_PENDING_DELIVERY: List[str] = []
+
+
+def hold_cues_for_delivery(cues: Iterable[str]) -> None:
+    with _LOCK:
+        _PENDING_DELIVERY.extend(cues)
+
+
+def deliver_pending_cues() -> List[str]:
+    """Take the cues waiting for the HI, once."""
+    with _LOCK:
+        cues = list(_PENDING_DELIVERY)
+        _PENDING_DELIVERY.clear()
+        return cues
+
+
+def clear_pending_delivery() -> None:
+    with _LOCK:
+        _PENDING_DELIVERY.clear()

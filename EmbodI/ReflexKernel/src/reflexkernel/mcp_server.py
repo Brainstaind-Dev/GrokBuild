@@ -577,7 +577,7 @@ def cortex_recall(max_age_minutes: int = 20) -> str:
     return _json({
         "ok": True,
         "count": len(items),
-        "items": [experience_to_dict(u) for u in items],
+        "items": [experience_to_dict(u, attach_auditory=False) for u in items],
     })
 
 
