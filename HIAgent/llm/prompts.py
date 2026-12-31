@@ -95,6 +95,23 @@ def extract_activation_pattern(feel_result: Optional[Dict[str, Any]]) -> Optiona
     return ap if isinstance(ap, dict) else None
 
 
+def extract_heard_line(feel_result: Optional[Dict[str, Any]]) -> Optional[str]:
+    """H-ao (a): the heard line beside feel_line, or None when ears are off.
+
+    Hearing is worded as heard, never felt. feel_line itself is not changed.
+    """
+    if not feel_result or feel_result.get("paused"):
+        return None
+    exp = feel_result.get("experience")
+    if not isinstance(exp, dict):
+        return None
+    aud = exp.get("auditory")
+    if not isinstance(aud, dict):
+        return None
+    line = aud.get("heard_line")
+    return str(line) if line else None
+
+
 def format_body_update(feel_result: Dict[str, Any], compact: bool = True) -> str:
     """Feel-Mind: prompt gets feel_line only. Full pattern is logged elsewhere."""
     del compact  # C lock: never dump the package into the prompt
@@ -110,6 +127,9 @@ def format_body_update(feel_result: Dict[str, Any], compact: bool = True) -> str
     note = ""
     if feel_result.get("gated"):
         note = " (gated — may be last experience)"
+    heard = extract_heard_line(feel_result)
+    if heard:
+        return f"BODY UPDATE: {line}{note}\n{heard}"
     return f"BODY UPDATE: {line}{note}"
 
 
