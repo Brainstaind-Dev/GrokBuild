@@ -131,6 +131,42 @@ def test_f1_onset_between_hi_reads_reaches_hi_once_through_saddle_tick():
     assert agent.should_wake(hi) is True
 
 
+def test_f1_bench_snapshot_never_takes_waiting_onset_cue():
+    kernel, app, headers = _saddle()
+    frames = np.concatenate([seg(30, 0.0), seg(40, 0.5)])
+    with TestClient(app) as client:
+        _pause_tick(app)
+        drive = app.state._drive_abstraction_and_feed
+        with Ears(frames) as e:
+            e.step(20)  # ear opened, then quiet
+            drive(1)
+            quiet = client.get("/api/v1/experience", headers=headers).json()
+            assert "auditory onset" not in _delta(quiet)
+
+            e.step(30)  # quiet -> sound
+            drive(1)  # the tick observes the onset; its cue waits for the HI
+            drive(1)
+
+            for _ in range(3):
+                snap = client.get("/api/v1/afferent/snapshot", headers=headers)
+                assert snap.status_code == 200
+                assert snap.json()["ok"] is True
+                assert "auditory onset" not in snap.text
+
+            hi = client.get("/api/v1/experience", headers=headers).json()
+
+            snap = client.get("/api/v1/afferent/snapshot", headers=headers)
+            assert snap.status_code == 200
+            assert "auditory onset" not in snap.text
+
+            drive(1)
+            later = client.get("/api/v1/experience", headers=headers).json()
+
+    delivered = [_delta(hi), _delta(later)]
+    assert "auditory onset" in _delta(hi), f"snapshot took the onset cue: {delivered}"
+    assert sum(d.count("auditory onset") for d in delivered) == 1, f"cue must be delivered exactly once: {delivered}"
+
+
 def _past_update():
     cortex = try_create_cortex(mode="embedded")
     update = cortex.process_coherent_input(
