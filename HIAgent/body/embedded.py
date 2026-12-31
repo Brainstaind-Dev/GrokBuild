@@ -225,6 +225,16 @@ class EmbeddedBodyBackend:
             "items": [experience_to_dict(u, attach_auditory=False) for u in items],
         }
 
+    def keep_sound(self, note: Optional[str] = None) -> Dict[str, Any]:
+        from reflexkernel.perception.kept_sounds import keep_sound
+
+        return keep_sound(note=note)
+
+    def recall_sound(self, sound_id: Optional[str] = None) -> Dict[str, Any]:
+        from reflexkernel.perception.kept_sounds import recall_sound
+
+        return recall_sound(sound_id=sound_id)
+
     def status(self) -> Dict[str, Any]:
         st: Dict[str, Any] = {
             "backend": self.name,

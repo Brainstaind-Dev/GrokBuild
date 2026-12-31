@@ -744,6 +744,33 @@ def create_app(
             }
 
     # ------------------------------------------------------------------
+    # Mind-chosen kept sounds (keep_sound / recall_sound)
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/auditory/keep", tags=["Cortex"])
+    def keep_sound_endpoint(
+        payload: Optional[Dict[str, Any]] = None,
+        _: str = Depends(check_rate_limit),
+    ) -> Dict[str, Any]:
+        """Save the current in-memory pre-roll clip and its moment to local disk."""
+        from ..perception.kept_sounds import keep_sound
+
+        note = (payload or {}).get("note") if isinstance(payload, dict) else None
+        return keep_sound(note=note)
+
+    @app.get("/api/v1/auditory/kept", tags=["Cortex"])
+    def recall_sound_endpoint(
+        sound_id: Optional[str] = None,
+        _: str = Depends(check_rate_limit),
+    ) -> Dict[str, Any]:
+        """List kept sounds or return one kept sound's moment and clip metadata.
+
+        Reads local disk only. Never drains the live ear or takes wake cues.
+        """
+        from ..perception.kept_sounds import recall_sound
+
+        return recall_sound(sound_id=sound_id)
+
+    # ------------------------------------------------------------------
     # Read-only afferent snapshot (bench telemetry)
     # ------------------------------------------------------------------
     _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient", "::ffff:127.0.0.1"}
