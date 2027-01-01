@@ -236,11 +236,13 @@ class EmbeddedBodyBackend:
         return recall_sound(sound_id=sound_id)
 
     def recall_heard_conversations(
-        self, query: Optional[str] = None
+        self, query: Optional[str] = None, conversation_id: Optional[str] = None
     ) -> Dict[str, Any]:
         from HIAgent.memory.heard_conversations import default_heard_conversation_store
 
-        return default_heard_conversation_store().recall(query=query)
+        return default_heard_conversation_store().recall(
+            query=query, conversation_id=conversation_id
+        )
 
     def mark_heard_conversation_significant(
         self,

@@ -195,9 +195,14 @@ class SaddleBodyBackend:
         return self._request("GET", "/api/v1/auditory/kept", query=query)
 
     def recall_heard_conversations(
-        self, query: Optional[str] = None
+        self, query: Optional[str] = None, conversation_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        q = {"query": str(query)} if query else None
+        params: Dict[str, str] = {}
+        if query:
+            params["query"] = str(query)
+        if conversation_id:
+            params["conversation_id"] = str(conversation_id)
+        q = params or None
         return self._request("GET", "/api/v1/auditory/conversations", query=q)
 
     def mark_heard_conversation_significant(

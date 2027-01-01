@@ -20,6 +20,7 @@ Depreciation / fade (Bob's ruling, 2026-12-31):
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -38,6 +39,13 @@ HEARD_CONVERSATIONS_FADE_S: float = 7.0 * 24.0 * 60.0 * 60.0
 # Confirmed by Bob, 2026-12-31:
 # actively recalling a conversation resets its fade timer.
 HEARD_CONVERSATIONS_RECALL_RESETS_FADE: bool = True
+
+# PLACEHOLDER, for Bob to tune: how often the memory timer removes faded
+# conversations from disk. Housekeeping interval only; the fade itself is
+# HEARD_CONVERSATIONS_FADE_S.
+HEARD_CONVERSATIONS_PRUNE_INTERVAL_S: float = 3600.0
+
+_LOG = logging.getLogger(__name__)
 
 ENV_HEARD_CONVERSATIONS_PATH = "EMBODI_HEARD_CONVERSATIONS_PATH"
 
@@ -67,6 +75,8 @@ class HeardUtterance:
     source_path: str = "hw:ics43434_stereo"
     speaker: Optional[str] = None
     sound_label: Optional[Dict[str, Any]] = None
+    session_id: Optional[str] = None
+    quiet_hops: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -81,6 +91,8 @@ class HeardUtterance:
             "source_path": self.source_path,
             "speaker": self.speaker,
             "sound_label": dict(self.sound_label) if isinstance(self.sound_label, dict) else None,
+            "session_id": self.session_id,
+            "quiet_hops": self.quiet_hops,
         }
 
     @classmethod
@@ -96,6 +108,8 @@ class HeardUtterance:
             source_path=str(data.get("source_path") or "hw:ics43434_stereo"),
             speaker=data.get("speaker"),
             sound_label=data.get("sound_label"),
+            session_id=data.get("session_id"),
+            quiet_hops=data.get("quiet_hops"),
         )
 
 
@@ -162,15 +176,26 @@ class HeardConversationStore:
         fade_s: float = HEARD_CONVERSATIONS_FADE_S,
         pause_s: Optional[float] = None,
         recall_resets_fade: Optional[bool] = None,
+        monotonic_clock: Optional[Callable[[], float]] = None,
     ) -> None:
         self.path = Path(path) if path is not None else default_heard_conversations_path()
         self._clock = clock
+        self._monotonic = monotonic_clock if monotonic_clock is not None else time.monotonic
         self._fade_s = float(fade_s)
         self._pause_s = float(pause_s) if pause_s is not None else None
         self._recall_resets_fade = recall_resets_fade
         self._lock = threading.Lock()
         self._conversations: List[HeardConversation] = []
+        # Wall time is persisted. Within this process, age advances only with
+        # the monotonic clock, so a backward wall-clock step cannot freeze fading.
+        self._age_anchors: Dict[str, Tuple[float, float]] = {}
+        self._negative_logged: set[str] = set()
+        self._timer_lock = threading.Lock()
+        self._timer_stop: Optional[threading.Event] = None
+        self._timer: Optional[threading.Thread] = None
         self._load()
+        with self._lock:
+            self._prune_unlocked(float(self._clock()))
 
     def _effective_pause_s(self) -> float:
         return self._pause_s if self._pause_s is not None else AUDITORY_CONVERSATION_PAUSE_S
@@ -180,16 +205,65 @@ class HeardConversationStore:
             return bool(self._recall_resets_fade)
         return bool(HEARD_CONVERSATIONS_RECALL_RESETS_FADE)
 
+    def _move_corrupt_aside(self, exc: Exception) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        suffix = 0
+        while True:
+            extra = f".{suffix}" if suffix else ""
+            backup = self.path.with_name(f"{self.path.name}.{stamp}{extra}.corrupt")
+            try:
+                # Reserve a unique name; never replace an earlier backup.
+                fd = os.open(str(backup), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                suffix += 1
+                continue
+            os.close(fd)
+            break
+        try:
+            os.replace(str(self.path), str(backup))
+        except Exception:
+            try:
+                os.unlink(str(backup))
+            except OSError:
+                pass
+            # Do not start an empty store that could overwrite the original.
+            raise
+        _LOG.error("Corrupt heard-conversation store %s moved to %s: %s", self.path, backup, exc)
+
     def _load(self) -> None:
-        if not self.path.is_file():
+        if not self.path.exists():
             return
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
+            raw_bytes = self.path.read_bytes()
+        except OSError:
+            # A read error is not proof of corruption. Leave the file untouched.
+            raise
+        try:
+            raw = json.loads(raw_bytes.decode("utf-8"))
+            if not isinstance(raw, dict) or not isinstance(raw.get("conversations"), list):
+                raise ValueError("expected an object with a conversations list")
+            conversations = [HeardConversation.from_dict(c) for c in raw["conversations"]]
+        except Exception as exc:
+            self._move_corrupt_aside(exc)
+            self._conversations = []
             return
-        items = raw.get("conversations") if isinstance(raw, dict) else None
-        if isinstance(items, list):
-            self._conversations = [HeardConversation.from_dict(c) for c in items]
+        self._conversations = conversations
+        now = float(self._clock())
+        for conv in self._conversations:
+            age = now - conv.last_touched_at
+            if age < 0 and not conv.significant:
+                _LOG.warning(
+                    "Heard conversation %s has negative age %.3fs; treating it as 0",
+                    conv.id, age,
+                )
+                self._negative_logged.add(conv.id)
+                age = 0.0
+            self._age_anchors[conv.id] = (max(0.0, age), float(self._monotonic()))
+
+    def _touch_unlocked(self, conv: HeardConversation, now: float) -> None:
+        conv.last_touched_at = now
+        self._age_anchors[conv.id] = (0.0, float(self._monotonic()))
+        self._negative_logged.discard(conv.id)
 
     def _save_unlocked(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -215,17 +289,36 @@ class HeardConversationStore:
     def _prune_unlocked(self, now: float) -> int:
         before = len(self._conversations)
         kept: List[HeardConversation] = []
+        mono = float(self._monotonic())
         for conv in self._conversations:
             if conv.significant:
                 kept.append(conv)
                 continue
-            if (now - conv.last_touched_at) >= self._fade_s:
+            wall_age = now - conv.last_touched_at
+            if wall_age < 0:
+                if conv.id not in self._negative_logged:
+                    _LOG.warning(
+                        "Heard conversation %s has negative age %.3fs; using monotonic elapsed time",
+                        conv.id, wall_age,
+                    )
+                    self._negative_logged.add(conv.id)
+            else:
+                self._negative_logged.discard(conv.id)
+            anchor = self._age_anchors.get(conv.id)
+            if anchor is None:
+                anchor = (max(0.0, wall_age), mono)
+                self._age_anchors[conv.id] = anchor
+            age = anchor[0] + max(0.0, mono - anchor[1])
+            if age >= self._fade_s:
                 # Actually remove: text gone, no shadow copy.
                 continue
             kept.append(conv)
         removed = before - len(kept)
         if removed:
             self._conversations = kept
+            ids = {c.id for c in kept}
+            self._age_anchors = {k: v for k, v in self._age_anchors.items() if k in ids}
+            self._negative_logged.intersection_update(ids)
             self._save_unlocked()
         return removed
 
@@ -233,6 +326,47 @@ class HeardConversationStore:
         """Remove any non-significant conversation whose fade timer has elapsed."""
         with self._lock:
             return self._prune_unlocked(float(self._clock()))
+
+    def start_pruning(
+        self,
+        *,
+        timer_wait: Optional[Callable[[threading.Event, float], bool]] = None,
+        keep_until_exit: bool = False,
+    ) -> None:
+        """Prune now and start one periodic timer, independent of memory reads."""
+        if keep_until_exit:
+            self._keep_pruning_until_exit = True
+        self.prune_faded()
+        with self._timer_lock:
+            if self._timer is not None and self._timer.is_alive():
+                return
+            stop = threading.Event()
+            self._timer_stop = stop
+            wait = timer_wait or (lambda event, interval: event.wait(interval))
+
+            def run() -> None:
+                while not wait(stop, HEARD_CONVERSATIONS_PRUNE_INTERVAL_S):
+                    if stop.is_set():
+                        return
+                    try:
+                        self.prune_faded()
+                    except Exception:
+                        _LOG.exception("Periodic heard-conversation pruning failed")
+
+            self._timer = threading.Thread(
+                target=run, name="heard-conversations-prune", daemon=True
+            )
+            self._timer.start()
+
+    def stop_pruning(self) -> None:
+        with self._timer_lock:
+            stop, timer = self._timer_stop, self._timer
+            self._timer_stop = None
+            self._timer = None
+            if stop is not None:
+                stop.set()
+        if timer is not None and timer is not threading.current_thread():
+            timer.join(timeout=5.0)
 
     def _open_conversation_unlocked(self) -> Optional[HeardConversation]:
         for conv in reversed(self._conversations):
@@ -264,6 +398,8 @@ class HeardConversationStore:
         source_path: str = "hw:ics43434_stereo",
         speaker: Optional[str] = None,
         sound_label: Optional[Dict[str, Any]] = None,
+        session_id: Optional[str] = None,
+        quiet_hops: Optional[int] = None,
     ) -> HeardConversation:
         cleaned = (text or "").strip()
         if not cleaned:
@@ -276,15 +412,26 @@ class HeardConversationStore:
             append_to_open = False
             if open_conv is not None and open_conv.utterances:
                 last = open_conv.utterances[-1]
-                quiet_s: Optional[float] = None
+                quiet_s: float
                 if (
+                    session_id is not None
+                    and last.session_id is not None
+                    and session_id != last.session_id
+                ):
+                    # A different capture session is a hard boundary.
+                    quiet_s = float("inf")
+                elif quiet_hops is not None and last.quiet_hops is not None:
+                    # Only hops the ear reported as quiet count.
+                    quiet_s = max(0, int(quiet_hops) - int(last.quiet_hops)) * HOP_SECONDS
+                elif quiet_hops is not None or last.quiet_hops is not None:
+                    quiet_s = float("inf")
+                elif (
                     hop_start is not None
                     and last.hop_end is not None
                     and hop_start > last.hop_end
                 ):
-                    # Quiet hops strictly between last.hop_end and hop_start
-                    quiet_hops = max(0, hop_start - last.hop_end - 1)
-                    quiet_s = quiet_hops * HOP_SECONDS
+                    # Direct callers without Stream A state: hop distance.
+                    quiet_s = max(0, hop_start - last.hop_end - 1) * HOP_SECONDS
                 else:
                     quiet_s = max(0.0, now - open_conv.ended_at)
                 if quiet_s <= pause_limit:
@@ -304,10 +451,12 @@ class HeardConversationStore:
                     source_path=source_path,
                     speaker=speaker,
                     sound_label=dict(sound_label) if isinstance(sound_label, dict) else None,
+                    session_id=session_id,
+                    quiet_hops=quiet_hops,
                 )
                 open_conv.utterances.append(utt)
                 open_conv.ended_at = now
-                open_conv.last_touched_at = now
+                self._touch_unlocked(open_conv, now)
                 self._save_unlocked()
                 return HeardConversation.from_dict(open_conv.to_dict())
 
@@ -323,6 +472,8 @@ class HeardConversationStore:
                 source_path=source_path,
                 speaker=speaker,
                 sound_label=dict(sound_label) if isinstance(sound_label, dict) else None,
+                session_id=session_id,
+                quiet_hops=quiet_hops,
             )
             conv = HeardConversation(
                 id=conv_id,
@@ -334,21 +485,32 @@ class HeardConversationStore:
                 significant=False,
             )
             self._conversations.append(conv)
+            self._touch_unlocked(conv, now)
             self._save_unlocked()
             return HeardConversation.from_dict(conv.to_dict())
 
-    def recall(self, query: Optional[str] = None) -> Dict[str, Any]:
+    def recall(
+        self, query: Optional[str] = None, *, conversation_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Return non-faded conversations and kept spans with timestamps.
 
-        Never drains or consumes live ear items.
+        Listing without a query or id does not reset the fade timer. Only an
+        explicit query or opening a conversation by id counts as actively
+        seeking it. Never drains or consumes live ear items.
         """
         now = float(self._clock())
         q = (query or "").strip().lower()
+        cid = (conversation_id or "").strip()
+        sought = bool(q or cid)
         resets = self._effective_recall_resets()
         with self._lock:
             self._prune_unlocked(now)
             matched: List[HeardConversation] = []
             for conv in self._conversations:
+                if cid:
+                    if conv.id == cid:
+                        matched.append(conv)
+                    continue
                 if not q:
                     matched.append(conv)
                     continue
@@ -357,9 +519,9 @@ class HeardConversationStore:
                 in_speaker = any(u.speaker and q in u.speaker.lower() for u in conv.utterances)
                 if in_why or in_text or in_speaker:
                     matched.append(conv)
-            if resets and matched:
+            if resets and sought and matched:
                 for conv in matched:
-                    conv.last_touched_at = now
+                    self._touch_unlocked(conv, now)
                 self._save_unlocked()
             return {
                 "ok": True,
@@ -395,7 +557,7 @@ class HeardConversationStore:
                 target.significant = True
                 if why_clean is not None:
                     target.significance_why = why_clean
-                target.last_touched_at = now
+                self._touch_unlocked(target, now)
                 self._save_unlocked()
                 return {"ok": True, "conversation": target.to_dict()}
 
@@ -448,8 +610,88 @@ def default_heard_conversation_store() -> HeardConversationStore:
 def set_default_heard_conversation_store(store: Optional[HeardConversationStore]) -> None:
     global _DEFAULT_STORE
     with _STORE_LOCK:
+        previous = _DEFAULT_STORE
         _DEFAULT_STORE = store
+    if previous is not None and previous is not store:
+        previous.stop_pruning()
 
 
 def reset_default_heard_conversation_store() -> None:
     set_default_heard_conversation_store(None)
+
+class StreamBMemory:
+    """Writes ordered Stream B results to memory on the Stream B worker side."""
+
+    def __init__(self) -> None:
+        self._stores: List[HeardConversationStore] = []
+        self._lock = threading.Lock()
+
+    def _store(self) -> HeardConversationStore:
+        store = default_heard_conversation_store()
+        with self._lock:
+            first = store not in self._stores
+            if first:
+                self._stores.append(store)
+        if first:
+            store.start_pruning()
+        return store
+
+    def start(self) -> None:
+        self._store()
+
+    def stop(self) -> None:
+        with self._lock:
+            stores = self._stores
+            self._stores = []
+        for store in stores:
+            if not getattr(store, "_keep_pruning_until_exit", False):
+                store.stop_pruning()
+
+    def __call__(self, result: Any) -> List[Dict[str, Any]]:
+        item = result.to_dict()
+        if item.get("provenance") != "hardware":
+            return []
+        status = item.get("status")
+        is_gap = status == "gap_interrupted"
+        is_break = bool(item.get("conversation_break")) or is_gap
+        text = item.get("text")
+        is_words = status == "words" and isinstance(text, str) and bool(text.strip())
+        deliver: List[Dict[str, Any]] = []
+
+        if is_break or is_words:
+            try:
+                store = self._store()
+                if is_break:
+                    store.close_on_gap()
+                if is_words:
+                    conv = store.record_utterance(
+                        text,
+                        hop_start=item.get("hop_start"),
+                        hop_end=item.get("hop_end"),
+                        t_start=item.get("t_start"),
+                        t_end=item.get("t_end"),
+                        source_path=str(item.get("source_path") or "hw:ics43434_stereo"),
+                        speaker=item.get("speaker"),
+                        sound_label=item.get("sound_label"),
+                        session_id=item.get("session_id"),
+                        quiet_hops=item.get("quiet_hops"),
+                    )
+                    item["conversation_id"] = conv.id
+            except Exception as exc:
+                _LOG.exception("Stream B heard-conversation memory failed")
+                deliver.append(
+                    {
+                        "modality": "auditory",
+                        "provenance": "hardware",
+                        "status": "decoder_fault",
+                        "text": None,
+                        "fault_reason": f"heard memory write failed: {exc}",
+                    }
+                )
+
+        if is_words or status == "decoder_fault":
+            # Already stored: the tick and feel paths only hand these to the mind.
+            marked = dict(item)
+            marked["memory_written"] = True
+            deliver.append(marked)
+        return deliver

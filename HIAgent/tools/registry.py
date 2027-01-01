@@ -146,8 +146,12 @@ class ToolRegistry:
         return self.backend.recall_sound(sound_id=sound_id)
 
     def _recall_heard_conversations(
-        self, query: Optional[str] = None, **_: Any
+        self, query: Optional[str] = None, conversation_id: Optional[str] = None, **_: Any
     ) -> Dict[str, Any]:
+        if conversation_id:
+            return self.backend.recall_heard_conversations(
+                query=query, conversation_id=conversation_id
+            )
         return self.backend.recall_heard_conversations(query=query)
 
     def _mark_heard_conversation_significant(

@@ -90,7 +90,8 @@ def build_xai_tools() -> List[Any]:
             description=(
                 "Recall heard conversations or kept utterance spans from your "
                 "memory, with timestamps. Non-significant conversations fade "
-                "after 7 days. Does not consume live hearing items."
+                "after 7 days. Searching or opening by id restarts that week; "
+                "listing without either does not. Does not consume live hearing items."
             ),
             parameters={
                 "type": "object",
@@ -98,6 +99,10 @@ def build_xai_tools() -> List[Any]:
                     "query": {
                         "type": "string",
                         "description": "Optional text to filter recalled conversations or spans",
+                    },
+                    "conversation_id": {
+                        "type": "string",
+                        "description": "Optional id of one conversation or kept span to open",
                     }
                 },
                 "required": [],

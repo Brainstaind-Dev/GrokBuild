@@ -28,6 +28,7 @@ Timeline: both timers count hops on the audio path's own hop timeline
 """
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any, Dict, Iterable, List, Optional, Protocol
 
@@ -236,6 +237,13 @@ def hold_speech_for_delivery(items: Iterable[Dict[str, Any]]) -> None:
     with _LOCK:
         for item in items:
             if isinstance(item, dict):
+                from reflexkernel.perception.stream_b_speech import STREAM_B_RESULTS_MAX
+
+                if len(_PENDING_SPEECH) >= STREAM_B_RESULTS_MAX:
+                    del _PENDING_SPEECH[0]
+                    logging.getLogger(__name__).warning(
+                        "Heard-speech delivery buffer full; dropped the oldest undelivered item"
+                    )
                 _PENDING_SPEECH.append(dict(item))
 
 

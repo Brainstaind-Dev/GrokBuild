@@ -26,6 +26,8 @@ Thumbs.db
 **/logs/
 **/data/learned*/
 **/data/hi_sessions/
+**/data/hi_memory/
+data/hi_memory/
 **/data/hi_eval/
 **/data/test_mcp/
 data/hi_eval/

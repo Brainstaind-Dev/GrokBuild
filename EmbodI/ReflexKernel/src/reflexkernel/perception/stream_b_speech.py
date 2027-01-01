@@ -23,13 +23,13 @@ Seams (label, never filter):
 """
 from __future__ import annotations
 
-import concurrent.futures
+import logging
 import os
-import queue
 import threading
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence
+from typing import Any, Callable, Deque, Dict, List, Optional, Protocol, Sequence
 
 import numpy as np
 
@@ -47,7 +47,8 @@ from .auditory_hop_tee import (
     SpeechSpan,
 )
 
-# PLACEHOLDER: hard maximum contiguous ok hops per decoded chunk.
+# PLACEHOLDER: cap on a phrase. A phrase runs from sound onset to quiet and is
+# cut only if it reaches this maximum (Bob, 2026-12-31: "a phrase is cut at 10 s").
 # Default matches DEFAULT_QUEUE_HOPS (200 hops = 10.0 s at 50 ms/hop) so no
 # arbitrary new number is invented.
 # Kept as a placeholder for now; to be tuned after the first live session, per Bob (2026-12-31).
@@ -67,6 +68,11 @@ STREAM_B_WORKER_QUEUE_MAX: int = 16
 # Matches one 50 ms hop (same pacing as EARS_WITNESS_POLL_S).
 # Kept as a placeholder for now; to be tuned after the first live session, per Bob (2026-12-31).
 STREAM_B_POLL_S: float = 0.05
+
+# Bound retained undelivered results; reuses the worker queue capacity.
+STREAM_B_RESULTS_MAX: int = STREAM_B_WORKER_QUEUE_MAX
+
+_LOG = logging.getLogger(__name__)
 
 ENV_MOONSHINE_MODEL_DIR = "EMBODI_MOONSHINE_MODEL_DIR"
 MOONSHINE_BASE_REQUIRED_FILES = (
@@ -353,6 +359,9 @@ class StreamBResult:
     speaker: Optional[str] = None
     sound_label: Optional[SoundLabel] = None
     gap_reason: Optional[str] = None
+    sequence: Optional[int] = None  # first hop of the closed item's hop range
+    quiet_hops: Optional[int] = None  # cumulative Stream A quiet hops in this run
+    conversation_break: bool = False  # this item ends the preceding conversation
 
     def to_dict(self) -> Dict[str, Any]:
         s = self.span
@@ -373,6 +382,12 @@ class StreamBResult:
         }
         if self.gap_reason is not None:
             out["gap_reason"] = self.gap_reason
+        if self.sequence is not None:
+            out["sequence"] = self.sequence
+        if self.quiet_hops is not None:
+            out["quiet_hops"] = self.quiet_hops
+        if self.conversation_break:
+            out["conversation_break"] = True
         return out
 
 
@@ -389,12 +404,110 @@ def _gap_bounds(rec: HopRecord) -> tuple[int, int]:
     return rec.hop_index, rec.hop_index
 
 
+class _DecodeJob:
+    def __init__(self, pcm: np.ndarray) -> None:
+        self.pcm = pcm
+        self.done = threading.Event()
+        self.raw: Any = None
+        self.error: Optional[BaseException] = None
+
+
+class _PersistentDecodeWorker:
+    """One decoder thread for the lifetime of a StreamBRunner.
+
+    A timed-out call cannot be killed safely. Until it returns, every new
+    request faults immediately instead of starting another thread.
+    """
+
+    def __init__(self, decoder: PhraseDecoder) -> None:
+        self._decoder = decoder
+        self._cond = threading.Condition()
+        self._job: Optional[_DecodeJob] = None
+        self._queued: Optional[_DecodeJob] = None
+        self._thread: Optional[threading.Thread] = None
+        self._closed = False
+
+    def decode(
+        self,
+        pcm: np.ndarray,
+        timeout: float,
+        waiter: Callable[[threading.Event, float], bool],
+    ) -> tuple[Optional[str], Optional[str]]:
+        with self._cond:
+            if self._closed:
+                return None, "words not reached: decoder worker stopped"
+            if self._job is not None:
+                return None, "words not reached: decoder still busy with an earlier phrase"
+            job = _DecodeJob(pcm)
+            self._job = job
+            self._queued = job
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._run, name="stream-b-decoder", daemon=True
+                )
+                self._thread.start()
+            self._cond.notify_all()
+        if not waiter(job.done, timeout):
+            return None, f"words not reached: decoder timed out after {timeout:.2f}s"
+        if job.error is not None:
+            return None, f"decoder error: {job.error}"
+        if job.raw is None:
+            return None, None
+        cleaned = str(job.raw).strip()
+        return (cleaned or None), None
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: self._queued is not None or self._closed)
+                if self._queued is None:
+                    return
+                job = self._queued
+                self._queued = None
+            try:
+                job.raw = self._decoder.decode(job.pcm, SAMPLE_RATE)
+            except Exception as exc:
+                job.error = exc
+            finally:
+                with self._cond:
+                    self._job = None
+                    job.done.set()
+                    self._cond.notify_all()
+
+    def wait_available(self, timeout: float) -> bool:
+        with self._cond:
+            return self._cond.wait_for(lambda: self._job is None, timeout)
+
+    def close(self) -> bool:
+        """Stop the worker. False means a decode call is still hung."""
+        with self._cond:
+            self._closed = True
+            thread = self._thread
+            busy = self._job is not None
+            self._cond.notify_all()
+        if thread is not None and thread is not threading.current_thread() and not busy:
+            thread.join(timeout=1.0)
+        return thread is None or not thread.is_alive()
+
+
+@dataclass
+class _ClosedItem:
+    """A chunk or gap closed in hop order."""
+
+    sequence: int
+    chunk: Optional[List[HopRecord]] = None
+    result: Optional[StreamBResult] = None
+    quiet_hops: int = 0
+    leading_gap: Optional[StreamBResult] = None
+    trailing_gap: Optional[StreamBResult] = None
+
+
 class StreamBRunner:
     """Parallel Stream B consumer: drains a HopSubscription, chunks without
     stitching across gaps, decodes off the capture thread, and emits SpeechSpans.
 
-    Supports both pull-driven step() (deterministic, zero-sleep tests) and
-    start()/stop() (worker thread for live operation).
+    Supports both pull-driven step() and start()/stop() for live operation.
+    Chunks and gaps share one ordered queue and are released in hop order.
     """
 
     def __init__(
@@ -411,6 +524,9 @@ class StreamBRunner:
         speaker_source: Optional[SpeakerSource] = None,
         subscription_name: str = "stream_b_speech",
         max_queue: int = DEFAULT_QUEUE_HOPS,
+        sink: Optional[Callable[["StreamBResult"], List[Any]]] = None,
+        startup: Optional[Callable[[], None]] = None,
+        shutdown: Optional[Callable[[], None]] = None,
     ) -> None:
         if max_chunk_hops < 1:
             raise ValueError(f"max_chunk_hops must be >= 1, got {max_chunk_hops}")
@@ -430,37 +546,37 @@ class StreamBRunner:
         )
         self._sub: HopSubscription = tee.subscribe(subscription_name, max_queue=max_queue)
         self._run: List[HopRecord] = []
-        self._results: List[StreamBResult] = []
-        self._pending: List[StreamBResult] = []
+        self._previous: Optional[HopRecord] = None
+        self._quiet_hops = 0
+        self._unknown_hold = False
+        self._pending: Deque[Any] = deque()
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._chunk_queue: "queue.Queue[Optional[List[HopRecord]]]" = queue.Queue(
-            maxsize=max(1, int(worker_queue_max))
-        )
+        self._queue_max = max(1, int(worker_queue_max))
+        self._work = threading.Condition()
+        self._ordered: Deque[_ClosedItem] = deque()
+        self._active = False
+        self._input_done = False
         self._drain_thread: Optional[threading.Thread] = None
         self._decode_thread: Optional[threading.Thread] = None
+        self._decode_worker = _PersistentDecodeWorker(decoder)
+        self._decode_wait: Callable[[threading.Event, float], bool] = (
+            lambda done, timeout: done.wait(timeout)
+        )
+        self._sink = sink
+        self._startup = startup
+        self._shutdown = shutdown
+        from . import auditory_bank_core as core
+
+        self._present_holds = frozenset({core.HOLD_PRESENT, core.HOLD_PRESENT_AND_QUIET})
+        self._quiet_holds = frozenset({core.HOLD_EMPTY, core.HOLD_LINGER})
 
     @property
     def subscription(self) -> HopSubscription:
         return self._sub
 
     def _decode_with_timeout(self, pcm: np.ndarray) -> tuple[Optional[str], Optional[str]]:
-        """Run decoder.decode with decode_timeout_s. Returns (text, fault_reason)."""
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        fut = ex.submit(self._decoder.decode, pcm, SAMPLE_RATE)
-        try:
-            raw = fut.result(timeout=self._decode_timeout_s)
-            ex.shutdown(wait=False)
-        except concurrent.futures.TimeoutError:
-            ex.shutdown(wait=False)
-            return None, f"decoder timed out after {self._decode_timeout_s:.2f}s"
-        except Exception as exc:
-            ex.shutdown(wait=False)
-            return None, f"decoder error: {exc}"
-        if raw is None:
-            return None, None
-        cleaned = str(raw).strip()
-        return (cleaned or None), None
+        return self._decode_worker.decode(pcm, self._decode_timeout_s, self._decode_wait)
 
     def _classify_safe(self, pcm: np.ndarray) -> Optional[SoundLabel]:
         try:
@@ -524,97 +640,338 @@ class StreamBRunner:
         )
         return StreamBResult(span=span, speaker=None, sound_label=sound_label)
 
-    def _record_result(self, res: StreamBResult) -> None:
-        with self._lock:
-            self._results.append(res)
-            self._pending.append(res)
-
-    def _emit_gap(self, rec: HopRecord) -> StreamBResult:
-        lo, hi = _gap_bounds(rec)
-        span = SpeechSpan(
-            provenance=rec.header.provenance,
-            source_path=rec.header.source_path,
-            session_id=rec.header.session_id,
+    def _span(
+        self,
+        first: HopRecord,
+        last: HopRecord,
+        status: str,
+        *,
+        reason: Optional[str] = None,
+        bounds: Optional[tuple[int, int]] = None,
+    ) -> SpeechSpan:
+        lo = bounds[0] if bounds is not None else first.hop_index
+        hi = bounds[1] if bounds is not None else last.hop_index
+        return SpeechSpan(
+            provenance=first.header.provenance,
+            source_path=first.header.source_path,
+            session_id=first.header.session_id,
             hop_start=lo,
             hop_end=hi,
-            t_start=rec.header.t_read,
-            t_end=rec.header.t_read,
-            status=STATUS_GAP_INTERRUPTED,
+            t_start=first.header.t_read,
+            t_end=last.header.t_read,
+            status=status,
             text=None,
+            fault_reason=reason,
         )
-        res = StreamBResult(span=span, gap_reason=rec.reason)
-        self._record_result(res)
-        return res
 
-    def _enqueue_or_decode(self, chunk: List[HopRecord], *, async_mode: bool) -> Optional[StreamBResult]:
-        if not async_mode:
-            res = self._decode_run(chunk)
-            self._record_result(res)
-            return res
-        try:
-            self._chunk_queue.put_nowait(chunk)
-        except queue.Full:
-            a, b = chunk[0], chunk[-1]
-            span = SpeechSpan(
-                provenance=a.header.provenance,
-                source_path=a.header.source_path,
-                session_id=a.header.session_id,
-                hop_start=a.hop_index,
-                hop_end=b.hop_index,
-                t_start=a.header.t_read,
-                t_end=b.header.t_read,
-                status=STATUS_DECODER_FAULT,
-                text=None,
-                fault_reason="stream B worker queue full",
-            )
-            self._record_result(StreamBResult(span=span))
-        return None
+    @staticmethod
+    def _gap_span_merge(a: StreamBResult, b: StreamBResult) -> StreamBResult:
+        end = b.span
+        return replace(
+            a,
+            span=replace(
+                a.span,
+                hop_end=max(a.span.hop_end, end.hop_end),
+                t_end=end.t_end,
+            ),
+        )
+
+    def _buffer(self, values: List[Any]) -> None:
+        with self._lock:
+            for value in values:
+                if len(self._pending) >= STREAM_B_RESULTS_MAX:
+                    dropped = self._pending.popleft()
+                    _LOG.warning("Stream B delivery buffer full; dropped the oldest undelivered item")
+                    if self._sink is None and isinstance(dropped, StreamBResult):
+                        if (
+                            dropped.span.status == STATUS_GAP_INTERRUPTED
+                            or dropped.conversation_break
+                        ):
+                            if self._pending:
+                                self._pending[0] = replace(
+                                    self._pending[0], conversation_break=True
+                                )
+                            elif isinstance(value, StreamBResult):
+                                value = replace(value, conversation_break=True)
+                self._pending.append(value)
+
+    def _release(self, item: _ClosedItem) -> List[StreamBResult]:
+        """Decode if needed, then write to the sink. Called in hop order."""
+        out: List[StreamBResult] = []
+        if item.leading_gap is not None:
+            out.append(item.leading_gap)
+        if item.chunk is not None:
+            try:
+                res = self._decode_run(item.chunk)
+            except Exception as exc:
+                _LOG.exception("Stream B decoding failed")
+                res = StreamBResult(
+                    span=self._span(
+                        item.chunk[0], item.chunk[-1], STATUS_DECODER_FAULT,
+                        reason=f"decoder error: {exc}",
+                    )
+                )
+            res = replace(res, sequence=item.sequence, quiet_hops=item.quiet_hops)
+            out.append(res)
+        elif item.result is not None:
+            out.append(item.result)
+        if item.trailing_gap is not None:
+            out.append(item.trailing_gap)
+
+        for res in out:
+            if self._sink is not None:
+                try:
+                    delivered = list(self._sink(res) or [])
+                except Exception as exc:
+                    _LOG.exception("Stream B memory write failed")
+                    fault = replace(
+                        res,
+                        span=replace(
+                            res.span,
+                            status=STATUS_DECODER_FAULT,
+                            text=None,
+                            fault_reason=f"heard memory write failed: {exc}",
+                        ),
+                        gap_reason=None,
+                        conversation_break=True,
+                    )
+                    delivered = [fault.to_dict()]
+                self._buffer(delivered)
+            elif res.span.status != STATUS_NO_WORDS:
+                self._buffer([res])
+        return out
+
+    def _gap_result(
+        self, rec: HopRecord, *, lo: Optional[int] = None, hi: Optional[int] = None
+    ) -> StreamBResult:
+        a, b = _gap_bounds(rec)
+        if lo is not None:
+            a = lo
+        if hi is not None:
+            b = hi
+        return StreamBResult(
+            span=self._span(rec, rec, STATUS_GAP_INTERRUPTED, bounds=(a, b)),
+            gap_reason=rec.reason,
+            sequence=a,
+            quiet_hops=self._quiet_hops,
+        )
+
+    @staticmethod
+    def _is_gap_item(item: _ClosedItem) -> bool:
+        return (
+            item.chunk is None
+            and item.result is not None
+            and item.result.span.status == STATUS_GAP_INTERRUPTED
+        )
+
+    def _item_fault(self, item: _ClosedItem, reason: str) -> StreamBResult:
+        parts: List[SpeechSpan] = []
+        if item.leading_gap is not None:
+            parts.append(item.leading_gap.span)
+        if item.chunk is not None:
+            parts.append(self._span(item.chunk[0], item.chunk[-1], STATUS_DECODER_FAULT, reason=reason))
+        elif item.result is not None:
+            parts.append(item.result.span)
+        if item.trailing_gap is not None:
+            parts.append(item.trailing_gap.span)
+        first, last = parts[0], parts[-1]
+        same = first.stream_key == last.stream_key
+        span = replace(
+            first,
+            hop_end=max(first.hop_end, last.hop_end) if same else first.hop_end,
+            status=STATUS_DECODER_FAULT,
+            text=None,
+            fault_reason=reason,
+        )
+        return StreamBResult(
+            span=span,
+            sequence=span.hop_start,
+            quiet_hops=item.quiet_hops,
+            conversation_break=True,
+        )
+
+    def _enqueue_ordered(self, item: _ClosedItem) -> None:
+        with self._work:
+            audio = sum(1 for q in self._ordered if q.chunk is not None)
+            if item.chunk is not None and audio >= self._queue_max:
+                chunk = item.chunk
+                item = replace(
+                    item,
+                    chunk=None,
+                    result=StreamBResult(
+                        span=self._span(
+                            chunk[0], chunk[-1], STATUS_DECODER_FAULT,
+                            reason="stream B worker queue full",
+                        ),
+                        sequence=item.sequence,
+                        quiet_hops=item.quiet_hops,
+                    ),
+                )
+
+            if len(self._ordered) >= self._queue_max:
+                tail = self._ordered[-1]
+                # Attach gaps to neighboring items without losing the boundary.
+                if self._is_gap_item(item) and item.result is not None:
+                    if self._is_gap_item(tail) and tail.trailing_gap is None and tail.result is not None:
+                        if tail.result.span.stream_key == item.result.span.stream_key:
+                            tail.result = self._gap_span_merge(tail.result, item.result)
+                            return
+                    elif tail.trailing_gap is None:
+                        tail.trailing_gap = item.result
+                        return
+                    elif tail.trailing_gap is not None:
+                        if tail.trailing_gap.span.stream_key == item.result.span.stream_key:
+                            tail.trailing_gap = self._gap_span_merge(tail.trailing_gap, item.result)
+                            return
+
+                # Fold a queued gap-only item into the following item.
+                for i in range(len(self._ordered) - 1):
+                    a = self._ordered[i]
+                    b = self._ordered[i + 1]
+                    if (
+                        self._is_gap_item(a)
+                        and a.leading_gap is None
+                        and a.trailing_gap is None
+                        and b.leading_gap is None
+                    ):
+                        b.leading_gap = a.result
+                        del self._ordered[i]
+                        break
+                else:
+                    if (
+                        self._is_gap_item(tail)
+                        and tail.leading_gap is None
+                        and tail.trailing_gap is None
+                        and item.leading_gap is None
+                    ):
+                        item.leading_gap = tail.result
+                        self._ordered.pop()
+
+            if len(self._ordered) >= self._queue_max:
+                # Last resort under sustained overload: collapse the tail into one
+                # reported fault that also ends the conversation.
+                tail = self._ordered.pop()
+                reason = "words not reached: stream B worker queue overflow"
+                _LOG.warning(reason)
+                a = self._item_fault(tail, reason)
+                b = self._item_fault(item, reason)
+                merged = replace(
+                    a,
+                    span=replace(
+                        a.span,
+                        hop_end=(
+                            max(a.span.hop_end, b.span.hop_end)
+                            if a.span.stream_key == b.span.stream_key
+                            else a.span.hop_end
+                        ),
+                    ),
+                )
+                item = _ClosedItem(sequence=merged.span.hop_start, result=merged)
+
+            self._ordered.append(item)
+            self._work.notify_all()
+
+    def _submit(self, item: _ClosedItem, *, async_mode: bool) -> List[StreamBResult]:
+        if async_mode:
+            self._enqueue_ordered(item)
+            return []
+        return self._release(item)
+
+    def _close_run(self, *, async_mode: bool) -> List[StreamBResult]:
+        if not self._run:
+            return []
+        chunk = self._run
+        self._run = []
+        return self._submit(
+            _ClosedItem(
+                sequence=chunk[0].hop_index,
+                chunk=chunk,
+                quiet_hops=self._quiet_hops,
+            ),
+            async_mode=async_mode,
+        )
+
+    def _emit(self, res: StreamBResult, *, async_mode: bool) -> List[StreamBResult]:
+        return self._submit(
+            _ClosedItem(
+                sequence=res.span.hop_start,
+                result=res,
+                quiet_hops=self._quiet_hops,
+            ),
+            async_mode=async_mode,
+        )
 
     def _ingest_records(self, records: Sequence[HopRecord], *, async_mode: bool) -> List[StreamBResult]:
         emitted: List[StreamBResult] = []
         for rec in records:
+            lo = _gap_bounds(rec)[0] if rec.is_gap else rec.hop_index
+            prev = self._previous
+            self._previous = rec
+            if prev is not None:
+                prev_end = _gap_bounds(prev)[1] if prev.is_gap else prev.hop_index
+                if rec.header.stream_key != prev.header.stream_key:
+                    emitted.extend(self._close_run(async_mode=async_mode))
+                    gap = self._gap_result(
+                        replace(prev, ok=False, reason="STREAM_CHANGED", hop=None),
+                        lo=prev_end, hi=prev_end,
+                    )
+                    emitted.extend(self._emit(gap, async_mode=async_mode))
+                elif lo != prev_end + 1:
+                    emitted.extend(self._close_run(async_mode=async_mode))
+                    start = min(prev_end + 1, lo) if lo > prev_end else lo
+                    end = lo - 1 if lo > prev_end + 1 else start
+                    marker = replace(
+                        rec, ok=False, reason="STREAM_DISCONTINUITY", hop=None,
+                        gap_hop_start=None, gap_hop_end=None,
+                    )
+                    gap = self._gap_result(marker, lo=start, hi=end)
+                    emitted.extend(self._emit(gap, async_mode=async_mode))
+
             if rec.is_gap:
                 # H-r: gap is a hard flush boundary. Never stitch across a gap.
-                if self._run:
-                    chunk = self._run
-                    self._run = []
-                    res = self._enqueue_or_decode(chunk, async_mode=async_mode)
-                    if res is not None:
-                        emitted.append(res)
-                emitted.append(self._emit_gap(rec))
+                emitted.extend(self._close_run(async_mode=async_mode))
+                emitted.extend(self._emit(self._gap_result(rec), async_mode=async_mode))
+                self._unknown_hold = False
                 continue
 
-            if self._run:
-                prev = self._run[-1]
-                if (
-                    rec.header.stream_key != prev.header.stream_key
-                    or rec.hop_index != prev.hop_index + 1
-                ):
-                    chunk = self._run
-                    self._run = []
-                    res = self._enqueue_or_decode(chunk, async_mode=async_mode)
-                    if res is not None:
-                        emitted.append(res)
+            if rec.hold in self._quiet_holds:
+                self._unknown_hold = False
+                emitted.extend(self._close_run(async_mode=async_mode))
+                self._quiet_hops += 1
+                continue
 
+            if rec.hold not in self._present_holds:
+                emitted.extend(self._close_run(async_mode=async_mode))
+                if not self._unknown_hold:
+                    _LOG.warning("Stream B hop %s has no known Stream A state", rec.hop_index)
+                    emitted.extend(
+                        self._emit(
+                            StreamBResult(
+                                span=self._span(
+                                    rec, rec, STATUS_DECODER_FAULT,
+                                    reason="words not reached: Stream A state missing",
+                                ),
+                                sequence=rec.hop_index,
+                                quiet_hops=self._quiet_hops,
+                            ),
+                            async_mode=async_mode,
+                        )
+                    )
+                self._unknown_hold = True
+                continue
+
+            self._unknown_hold = False
             self._run.append(rec)
             if len(self._run) >= self._max_chunk_hops or self._end_of_phrase(self._run):
-                chunk = self._run
-                self._run = []
-                res = self._enqueue_or_decode(chunk, async_mode=async_mode)
-                if res is not None:
-                    emitted.append(res)
+                emitted.extend(self._close_run(async_mode=async_mode))
         return emitted
 
     def step(self, *, flush: bool = False) -> List[StreamBResult]:
-        """Pull-driven step for deterministic tests/sim (no background threads)."""
+        """Pull-driven step for deterministic tests/sim."""
         records = self._sub.drain()
         emitted = self._ingest_records(records, async_mode=False)
         if flush and self._run:
-            chunk = self._run
-            self._run = []
-            res = self._decode_run(chunk)
-            self._record_result(res)
-            emitted.append(res)
+            emitted.extend(self._close_run(async_mode=False))
         return emitted
 
     def start(self) -> None:
@@ -631,28 +988,76 @@ class StreamBRunner:
         self._drain_thread.start()
 
     def _drain_loop(self) -> None:
-        while not self._stop.is_set():
+        try:
+            while not self._stop.is_set():
+                records = self._sub.drain()
+                if records:
+                    self._ingest_safely(records)
+                else:
+                    self._stop.wait(self._poll_s)
             records = self._sub.drain()
             if records:
-                self._ingest_records(records, async_mode=True)
-            else:
-                self._stop.wait(self._poll_s)
-        # Drain any remaining records on shutdown.
-        records = self._sub.drain()
-        if records:
+                self._ingest_safely(records)
+            self._close_run(async_mode=True)
+        except Exception:
+            _LOG.exception("Stream B drain worker failed")
+        finally:
+            with self._work:
+                self._input_done = True
+                self._work.notify_all()
+
+    def _ingest_safely(self, records: Sequence[HopRecord]) -> None:
+        try:
             self._ingest_records(records, async_mode=True)
-        if self._run:
-            chunk = self._run
+        except Exception as exc:
+            _LOG.exception("Stream B could not process ear records")
             self._run = []
-            self._enqueue_or_decode(chunk, async_mode=True)
+            rec = records[-1]
+            self._emit(
+                StreamBResult(
+                    span=self._span(
+                        rec, rec, STATUS_DECODER_FAULT,
+                        reason=f"words not reached: Stream B processing failed: {exc}",
+                    ),
+                    sequence=rec.hop_index,
+                    conversation_break=True,
+                ),
+                async_mode=True,
+            )
+
+    def _run_startup(self) -> None:
+        startup = self._startup
+        self._startup = None
+        if startup is not None:
+            try:
+                startup()
+            except Exception:
+                _LOG.exception("Stream B memory startup failed")
 
     def _decode_loop(self) -> None:
+        self._run_startup()
+        with self._work:
+            self._work.notify_all()
         while True:
-            item = self._chunk_queue.get()
-            if item is None:
-                return
-            res = self._decode_run(item)
-            self._record_result(res)
+            with self._work:
+                self._active = False
+                self._work.notify_all()
+                self._work.wait_for(lambda: bool(self._ordered) or self._input_done)
+                if not self._ordered:
+                    return
+                item = self._ordered.popleft()
+                self._active = True
+            try:
+                self._release(item)
+            except Exception:
+                _LOG.exception("Stream B release failed")
+
+    def wait_idle(self, timeout: float = 10.0) -> bool:
+        """Wait until all closed items have been released to the sink."""
+        with self._work:
+            return self._work.wait_for(
+                lambda: not self._ordered and not self._active, timeout
+            )
 
     def stop(self) -> None:
         self._stop.set()
@@ -660,29 +1065,28 @@ class StreamBRunner:
             self._drain_thread.join(timeout=5.0)
             self._drain_thread = None
         if self._decode_thread is not None:
-            try:
-                self._chunk_queue.put(None, timeout=1.0)
-            except queue.Full:
-                pass
             self._decode_thread.join(timeout=5.0)
             self._decode_thread = None
         self._sub.close()
-        if hasattr(self._decoder, "close"):
+        decoder_stopped = self._decode_worker.close()
+        if self._shutdown is not None:
+            try:
+                self._shutdown()
+            except Exception:
+                _LOG.exception("Stream B memory shutdown failed")
+            self._shutdown = None
+        if decoder_stopped and hasattr(self._decoder, "close"):
             try:
                 self._decoder.close()
             except Exception:
-                pass
+                _LOG.exception("Stream B decoder close failed")
 
-    def take_pending_results(self) -> List[StreamBResult]:
-        """Deliver-once drain of newly decoded Stream B results."""
+    def take_pending_results(self) -> List[Any]:
+        """Deliver-once drain of newly released Stream B results."""
         with self._lock:
             out = list(self._pending)
             self._pending.clear()
             return out
-
-    def snapshot_results(self) -> List[StreamBResult]:
-        with self._lock:
-            return list(self._results)
 
 
 __all__ = [

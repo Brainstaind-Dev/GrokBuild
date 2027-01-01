@@ -11,6 +11,8 @@ fixture audio is substituted.
 """
 from __future__ import annotations
 
+import logging
+import sys
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -22,6 +24,8 @@ from .ics43434_adapter import (
     SOURCE_PATH_STEREO,
     resolve_live_ear_device,
 )
+
+_LOG = logging.getLogger(__name__)
 
 STATUS_OFF = "off"
 STATUS_LISTENING = "listening"
@@ -142,6 +146,14 @@ class LiveAuditoryPath:
             if self._stream_b_max_chunk_hops is not None
             else STREAM_B_MAX_CHUNK_HOPS
         )
+        from reflexkernel.perception.kept_sounds import _REPO
+
+        repo = str(_REPO)
+        if repo not in sys.path:
+            sys.path.append(repo)
+        from HIAgent.memory.heard_conversations import StreamBMemory
+
+        memory = StreamBMemory()
         runner = StreamBRunner(
             tee,
             decoder,
@@ -149,9 +161,18 @@ class LiveAuditoryPath:
             max_chunk_hops=max_hops,
             sound_classifier=self._stream_b_sound_classifier,
             speaker_source=self._stream_b_speaker_source,
+            sink=memory,
+            startup=memory.start if self._stream_b_auto_start else None,
+            shutdown=memory.stop,
         )
+        self._stream_b_memory = memory
         if self._stream_b_auto_start:
             runner.start()
+        else:
+            try:
+                memory.start()
+            except Exception:
+                _LOG.exception("Stream B memory startup failed")
         self._stream_b = runner
 
     def _absent(self, why: str) -> LiveAuditoryStatus:
@@ -271,7 +292,7 @@ class LiveAuditoryPath:
             return []
         out = []
         for res in sb.take_pending_results():
-            d = res.to_dict()
+            d = dict(res) if isinstance(res, dict) else res.to_dict()
             if d.get("provenance") != "hardware":
                 continue
             out.append(d)

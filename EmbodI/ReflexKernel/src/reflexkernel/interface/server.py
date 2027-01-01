@@ -773,12 +773,13 @@ def create_app(
     @app.get("/api/v1/auditory/conversations", tags=["Cortex"])
     def recall_heard_conversations_endpoint(
         query: Optional[str] = None,
+        conversation_id: Optional[str] = None,
         _: str = Depends(check_rate_limit),
     ) -> Dict[str, Any]:
         """Recall non-faded heard conversations or kept spans. Never drains live ears."""
         from HIAgent.memory.heard_conversations import default_heard_conversation_store
 
-        return default_heard_conversation_store().recall(query=query)
+        return default_heard_conversation_store().recall(query=query, conversation_id=conversation_id)
 
     @app.post("/api/v1/auditory/conversations/significant", tags=["Cortex"])
     def mark_heard_conversation_significant_endpoint(

@@ -112,6 +112,7 @@ class HopRecord:
     error: Optional[str] = None
     gap_hop_start: Optional[int] = None  # TEE_OVERRUN: first lost hop_index
     gap_hop_end: Optional[int] = None  # TEE_OVERRUN: last lost hop_index
+    hold: Optional[str] = None  # Stream A hold for this same hop
 
     def __post_init__(self) -> None:
         if self.ok and (self.hop is None or self.reason is not None):
@@ -288,7 +289,10 @@ class HopTee:
             idx = self._next_index
             self._next_index += 1
             header = self._header(idx)
-            rec = HopRecord(header=header, ok=True, reason=None, hop=_readonly_copy(hop))
+            rec = HopRecord(
+                header=header, ok=True, reason=None, hop=_readonly_copy(hop),
+                hold=(str(pattern["hold"]) if pattern is not None and pattern.get("hold") is not None else None),
+            )
             a_rec = StreamARecord(
                 header=header, ok=True, reason=None,
                 pattern=copy.deepcopy(dict(pattern)) if pattern is not None else None,
