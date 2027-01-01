@@ -47,8 +47,10 @@ from .auditory_hop_tee import (
     SpeechSpan,
 )
 
-# PLACEHOLDER: cap on a phrase. A phrase runs from sound onset to quiet and is
-# cut only if it reaches this maximum (Bob, 2026-12-31: "a phrase is cut at 10 s").
+# PLACEHOLDER: 10 s (200 hops) is a cap on a phrase. A phrase runs from sound
+# onset to quiet and is cut only if it reaches this maximum.
+# Bob, on a card in Eve's chat at 10:20 PM CT 2026-12-31:
+# "Keep them, tune after the first live session".
 # Default matches DEFAULT_QUEUE_HOPS (200 hops = 10.0 s at 50 ms/hop) so no
 # arbitrary new number is invented.
 # Kept as a placeholder for now; to be tuned after the first live session, per Bob (2026-12-31).
@@ -941,21 +943,14 @@ class StreamBRunner:
                 continue
 
             if rec.hold not in self._present_holds:
+                # H-r: a missing Stream A state is a gap. It ends the phrase and
+                # splits the conversation, and it is not counted as quiet.
                 emitted.extend(self._close_run(async_mode=async_mode))
                 if not self._unknown_hold:
                     _LOG.warning("Stream B hop %s has no known Stream A state", rec.hop_index)
+                    marker = replace(rec, ok=False, reason="STREAM_A_STATE_MISSING", hop=None)
                     emitted.extend(
-                        self._emit(
-                            StreamBResult(
-                                span=self._span(
-                                    rec, rec, STATUS_DECODER_FAULT,
-                                    reason="words not reached: Stream A state missing",
-                                ),
-                                sequence=rec.hop_index,
-                                quiet_hops=self._quiet_hops,
-                            ),
-                            async_mode=async_mode,
-                        )
+                        self._emit(self._gap_result(marker), async_mode=async_mode)
                     )
                 self._unknown_hold = True
                 continue

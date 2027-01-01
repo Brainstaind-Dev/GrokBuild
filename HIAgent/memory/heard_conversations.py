@@ -308,7 +308,10 @@ class HeardConversationStore:
             if anchor is None:
                 anchor = (max(0.0, wall_age), mono)
                 self._age_anchors[conv.id] = anchor
-            age = anchor[0] + max(0.0, mono - anchor[1])
+            # A forward wall-clock correction can expire an item on this prune.
+            # Keep the greatest age seen so a later backward step cannot undo it.
+            age = max(anchor[0] + max(0.0, mono - anchor[1]), wall_age)
+            self._age_anchors[conv.id] = (age, mono)
             if age >= self._fade_s:
                 # Actually remove: text gone, no shadow copy.
                 continue
@@ -657,6 +660,7 @@ class StreamBMemory:
         text = item.get("text")
         is_words = status == "words" and isinstance(text, str) and bool(text.strip())
         deliver: List[Dict[str, Any]] = []
+        memory_written = False
 
         if is_break or is_words:
             try:
@@ -677,7 +681,10 @@ class StreamBMemory:
                         quiet_hops=item.get("quiet_hops"),
                     )
                     item["conversation_id"] = conv.id
+                    memory_written = True
             except Exception as exc:
+                memory_written = False
+                item.pop("conversation_id", None)
                 _LOG.exception("Stream B heard-conversation memory failed")
                 deliver.append(
                     {
@@ -686,12 +693,13 @@ class StreamBMemory:
                         "status": "decoder_fault",
                         "text": None,
                         "fault_reason": f"heard memory write failed: {exc}",
+                        "memory_written": False,
                     }
                 )
 
         if is_words or status == "decoder_fault":
-            # Already stored: the tick and feel paths only hand these to the mind.
+            # The tick and feel paths only hand these to the mind.
             marked = dict(item)
-            marked["memory_written"] = True
+            marked["memory_written"] = memory_written
             deliver.append(marked)
         return deliver
