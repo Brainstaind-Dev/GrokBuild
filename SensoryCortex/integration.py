@@ -67,7 +67,9 @@ def feed_cortex_from_kernel(
         return None
 
 
-def experience_to_dict(update: Any) -> Optional[Dict[str, Any]]:
+def experience_to_dict(update: Any, *, attach_auditory: bool = True) -> Optional[Dict[str, Any]]:
+    """Experience dict. attach_auditory=False (recall of past updates) never
+    drains the live ear, takes cues, or stamps the live heard line."""
     if update is None:
         return None
     if hasattr(update, "model_dump"):
@@ -76,6 +78,8 @@ def experience_to_dict(update: Any) -> Optional[Dict[str, Any]]:
         exp = update.dict()
     else:
         return None
+    if not attach_auditory:
+        return exp
     return _attach_auditory(exp)
 
 
@@ -122,6 +126,9 @@ def _attach_auditory(exp: Dict[str, Any]) -> Dict[str, Any]:
         from SensoryCortex.heard import reset_heard_state
 
         reset_heard_state()
+        from SensoryCortex.heard import clear_pending_delivery
+
+        clear_pending_delivery()
         return exp
     from SensoryCortex.auditory_mind_policy import auditory_mind_policy
 
@@ -144,12 +151,32 @@ def _attach_auditory(exp: Dict[str, Any]) -> Dict[str, Any]:
     from SensoryCortex.heard import add_cues_to_delta, current_heard_line, observe_auditory
 
     cues = observe_auditory(items)
+    if cues:
+        from SensoryCortex.heard import hold_cues_for_delivery
+
+        hold_cues_for_delivery(cues)
     line = current_heard_line()
     if line is not None:
         exp["auditory"]["heard_line"] = line
-    if cues:
-        exp["delta_from_last"] = add_cues_to_delta(exp.get("delta_from_last"), cues)
     return exp
+
+
+def deliver_auditory_cues(exp: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """HI-facing feel read: attach waiting onset cues to this experience, once.
+
+    Returns a copy when cues are attached, so a cached experience never keeps
+    the cue and repeats it.
+    """
+    from SensoryCortex.heard import add_cues_to_delta, deliver_pending_cues
+
+    if not isinstance(exp, dict):
+        return exp  # nothing to deliver on; keep the cues for the next real read
+    cues = deliver_pending_cues()
+    if not cues:
+        return exp
+    out = dict(exp)
+    out["delta_from_last"] = add_cues_to_delta(out.get("delta_from_last"), cues)
+    return out
 
 
 class SaddleEventConsumer:

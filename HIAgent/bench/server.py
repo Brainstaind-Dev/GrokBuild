@@ -319,6 +319,7 @@ class TelemetryPoller:
                 # Older Saddle without the snapshot endpoint: use the legacy pair.
                 self._snapshot_missing = True
         sens = self.reader.get("/api/v1/sensations")
+        # This would take the deliver-once auditory cue from the HI; only for older Saddles.
         exp = self.reader.get("/api/v1/experience", {"force": "false"})
         snap = build_snapshot(sens, exp)
         snap["telemetry_source"] = "sensations+experience"

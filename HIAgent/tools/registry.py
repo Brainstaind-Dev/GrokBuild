@@ -41,6 +41,8 @@ class ToolRegistry:
             "read_house": self._read_house,
             "body_snapshot": self._body_snapshot,
             "recall": self._recall,
+            "keep_sound": self._keep_sound,
+            "recall_sound": self._recall_sound,
             "inject_thought": self._inject_thought,
             "send_reward": self._send_reward,
             "inject_stimulus": self._inject_stimulus,
@@ -127,6 +129,12 @@ class ToolRegistry:
 
     def _recall(self, max_age_minutes: int = 20, **_: Any) -> Dict[str, Any]:
         return self.backend.recall(max_age_minutes=int(max_age_minutes))
+
+    def _keep_sound(self, note: Optional[str] = None, **_: Any) -> Dict[str, Any]:
+        return self.backend.keep_sound(note=note)
+
+    def _recall_sound(self, sound_id: Optional[str] = None, **_: Any) -> Dict[str, Any]:
+        return self.backend.recall_sound(sound_id=sound_id)
 
     def _check_inject_cooldown(self) -> Optional[Dict[str, Any]]:
         now = time.monotonic()

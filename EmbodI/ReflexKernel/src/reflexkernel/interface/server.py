@@ -717,6 +717,9 @@ def create_app(
                     exp = experience_to_dict(update) or holder.get("last_experience")
                     if exp is not None:
                         holder["last_experience"] = exp
+                        from SensoryCortex.integration import deliver_auditory_cues
+
+                        exp = deliver_auditory_cues(exp)
                         return {"ok": True, "experience": exp, "source": "sensory_cortex"}
                 except Exception as exc:
                     logger.debug("experience endpoint cortex path failed: %s", exc)
@@ -739,6 +742,33 @@ def create_app(
                 },
                 "source": "fallback",
             }
+
+    # ------------------------------------------------------------------
+    # Mind-chosen kept sounds (keep_sound / recall_sound)
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/auditory/keep", tags=["Cortex"])
+    def keep_sound_endpoint(
+        payload: Optional[Dict[str, Any]] = None,
+        _: str = Depends(check_rate_limit),
+    ) -> Dict[str, Any]:
+        """Save the current in-memory pre-roll clip and its moment to local disk."""
+        from ..perception.kept_sounds import keep_sound
+
+        note = (payload or {}).get("note") if isinstance(payload, dict) else None
+        return keep_sound(note=note)
+
+    @app.get("/api/v1/auditory/kept", tags=["Cortex"])
+    def recall_sound_endpoint(
+        sound_id: Optional[str] = None,
+        _: str = Depends(check_rate_limit),
+    ) -> Dict[str, Any]:
+        """List kept sounds or return one kept sound's moment and clip metadata.
+
+        Reads local disk only. Never drains the live ear or takes wake cues.
+        """
+        from ..perception.kept_sounds import recall_sound
+
+        return recall_sound(sound_id=sound_id)
 
     # ------------------------------------------------------------------
     # Read-only afferent snapshot (bench telemetry)

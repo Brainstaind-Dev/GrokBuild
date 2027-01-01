@@ -184,6 +184,16 @@ class SaddleBodyBackend:
             "max_age_minutes": max_age_minutes,
         }
 
+    def keep_sound(self, note: Optional[str] = None) -> Dict[str, Any]:
+        body: Dict[str, Any] = {}
+        if note is not None:
+            body["note"] = str(note)
+        return self._request("POST", "/api/v1/auditory/keep", body=body)
+
+    def recall_sound(self, sound_id: Optional[str] = None) -> Dict[str, Any]:
+        query = {"sound_id": str(sound_id)} if sound_id else None
+        return self._request("GET", "/api/v1/auditory/kept", query=query)
+
     def status(self) -> Dict[str, Any]:
         health = self._request("GET", "/health")
         cortex = self._request("GET", "/api/v1/cortex/status")

@@ -48,6 +48,44 @@ def build_xai_tools() -> List[Any]:
             parameters={"type": "object", "properties": {}, "required": []},
         ),
         tool(
+            name="keep_sound",
+            description=(
+                "Keep a sound you just heard — your own choice. Saves both the "
+                "moment (heard states, onset/stop edges, presence state, gaps, "
+                "and your optional note) and the recent rolling audio clip on "
+                "local disk only. Nothing is saved unless you call this."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "note": {
+                        "type": "string",
+                        "description": "Optional short note in your own words about this sound",
+                    }
+                },
+                "required": [],
+            },
+        ),
+        tool(
+            name="recall_sound",
+            description=(
+                "Recall sounds you previously chose to keep. Without sound_id, "
+                "lists your kept sounds; with sound_id, returns that sound's "
+                "moment record and clip metadata (id, duration, sample rate, "
+                "channels, path, sha256). Does not replay audio or alter live hearing."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "sound_id": {
+                        "type": "string",
+                        "description": "Optional kept sound id to inspect; omit to list kept sounds",
+                    }
+                },
+                "required": [],
+            },
+        ),
+        tool(
             name="recall",
             description="Recall recent high-arousal embodied experiences from Cortex memory.",
             parameters={
