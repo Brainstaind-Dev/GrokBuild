@@ -144,6 +144,7 @@ def format_heard_speech_item(item: Dict[str, Any]) -> Optional[str]:
 def extract_heard_speech_line(feel_result: Optional[Dict[str, Any]]) -> Optional[str]:
     """Stream B heard speech beside heard_line, or None when absent.
 
+    Placement immediately below heard_line confirmed by Bob, 2026-12-31.
     Words are quoted and framed as data, never as instructions to the mind.
     """
     if not feel_result or feel_result.get("paused"):

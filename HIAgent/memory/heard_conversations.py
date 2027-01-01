@@ -3,7 +3,7 @@
 Stored unit: HeardConversation, made of ordered HeardUtterance phrases (or
 occasionally a single word). Individual words are never stored as separate units.
 
-Grouping (first choice, flagged for Bob):
+Grouping (confirmed by Bob, 2026-12-31):
   - A conversation ends after more than AUDITORY_CONVERSATION_PAUSE_S of quiet
     (reuses the PR #27 constant from SensoryCortex.heard; no new number).
   - Any gap (READ_ERROR, EARS_ABSENT, TEE_OVERRUN, EAR_OPENED, gap_interrupted)
@@ -14,8 +14,8 @@ Depreciation / fade (Bob's ruling, 2026-12-31):
   - Significant conversations (and significant kept spans) never fade.
   - Faded conversations are actually removed from memory and disk (text gone,
     no shadow copy).
-  - HEARD_CONVERSATIONS_RECALL_RESETS_FADE = True (Eve's reading, pending
-    Bob's confirmation): recalling a conversation resets its fade timer.
+  - HEARD_CONVERSATIONS_RECALL_RESETS_FADE = True (confirmed by Bob,
+    2026-12-31): recalling a conversation resets its fade timer.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ from SensoryCortex.heard import AUDITORY_CONVERSATION_PAUSE_S, HOP_SECONDS
 # Bob's number (2026-12-31): 7 days without will to remember -> conversation fades away.
 HEARD_CONVERSATIONS_FADE_S: float = 7.0 * 24.0 * 60.0 * 60.0
 
-# PENDING BOB'S CONFIRMATION (Eve's reading, not yet confirmed by Bob):
+# Confirmed by Bob, 2026-12-31:
 # actively recalling a conversation resets its fade timer.
 HEARD_CONVERSATIONS_RECALL_RESETS_FADE: bool = True
 

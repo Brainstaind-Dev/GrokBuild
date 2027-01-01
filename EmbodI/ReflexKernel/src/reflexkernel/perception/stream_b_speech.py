@@ -47,21 +47,25 @@ from .auditory_hop_tee import (
     SpeechSpan,
 )
 
-# PLACEHOLDER, for Bob to set: hard maximum contiguous ok hops per decoded chunk.
+# PLACEHOLDER: hard maximum contiguous ok hops per decoded chunk.
 # Default matches DEFAULT_QUEUE_HOPS (200 hops = 10.0 s at 50 ms/hop) so no
 # arbitrary new number is invented.
+# Kept as a placeholder for now; to be tuned after the first live session, per Bob (2026-12-31).
 STREAM_B_MAX_CHUNK_HOPS: int = DEFAULT_QUEUE_HOPS
 
-# PLACEHOLDER, for Bob to set: maximum wall-clock seconds to wait for a single
+# PLACEHOLDER: maximum wall-clock seconds to wait for a single
 # phrase decode before reporting STATUS_DECODER_FAULT.
+# Kept as a placeholder for now; to be tuned after the first live session, per Bob (2026-12-31).
 STREAM_B_DECODE_TIMEOUT_S: float = 5.0
 
-# PLACEHOLDER, for Bob to set: maximum queued chunks waiting for the Stream B
+# PLACEHOLDER: maximum queued chunks waiting for the Stream B
 # worker thread. Bounded so a slow decoder cannot grow memory without limit.
+# Kept as a placeholder for now; to be tuned after the first live session, per Bob (2026-12-31).
 STREAM_B_WORKER_QUEUE_MAX: int = 16
 
-# PLACEHOLDER, for Bob to set: worker poll interval when draining the tee.
+# PLACEHOLDER: worker poll interval when draining the tee.
 # Matches one 50 ms hop (same pacing as EARS_WITNESS_POLL_S).
+# Kept as a placeholder for now; to be tuned after the first live session, per Bob (2026-12-31).
 STREAM_B_POLL_S: float = 0.05
 
 ENV_MOONSHINE_MODEL_DIR = "EMBODI_MOONSHINE_MODEL_DIR"
