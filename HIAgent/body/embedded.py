@@ -235,6 +235,27 @@ class EmbeddedBodyBackend:
 
         return recall_sound(sound_id=sound_id)
 
+    def recall_heard_conversations(
+        self, query: Optional[str] = None
+    ) -> Dict[str, Any]:
+        from HIAgent.memory.heard_conversations import default_heard_conversation_store
+
+        return default_heard_conversation_store().recall(query=query)
+
+    def mark_heard_conversation_significant(
+        self,
+        conversation_id: str,
+        utterance_range: Optional[Any] = None,
+        why: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from HIAgent.memory.heard_conversations import default_heard_conversation_store
+
+        return default_heard_conversation_store().mark_significant(
+            conversation_id=conversation_id,
+            utterance_range=utterance_range,
+            why=why,
+        )
+
     def status(self) -> Dict[str, Any]:
         st: Dict[str, Any] = {
             "backend": self.name,

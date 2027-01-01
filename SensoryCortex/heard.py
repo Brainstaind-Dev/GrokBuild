@@ -228,6 +228,31 @@ def deliver_pending_cues() -> List[str]:
         return cues
 
 
+_PENDING_SPEECH: List[Dict[str, Any]] = []
+
+
+def hold_speech_for_delivery(items: Iterable[Dict[str, Any]]) -> None:
+    """Queue Stream B heard-speech items for the next HI-facing feel read."""
+    with _LOCK:
+        for item in items:
+            if isinstance(item, dict):
+                _PENDING_SPEECH.append(dict(item))
+
+
+def deliver_pending_speech() -> List[Dict[str, Any]]:
+    """Take the heard-speech items waiting for the HI, once."""
+    with _LOCK:
+        out = list(_PENDING_SPEECH)
+        _PENDING_SPEECH.clear()
+        return out
+
+
+def clear_pending_speech() -> None:
+    with _LOCK:
+        _PENDING_SPEECH.clear()
+
+
 def clear_pending_delivery() -> None:
     with _LOCK:
         _PENDING_DELIVERY.clear()
+        _PENDING_SPEECH.clear()

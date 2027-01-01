@@ -158,24 +158,97 @@ def _attach_auditory(exp: Dict[str, Any]) -> Dict[str, Any]:
     line = current_heard_line()
     if line is not None:
         exp["auditory"]["heard_line"] = line
+
+    # Stream B speech content (H-q / H-r / H-s): drain hardware-only results,
+    # store decoded utterances in the riding mind's HeardConversationStore, and
+    # hold new words / decoder_fault items for deliver-once HI delivery.
+    _ingest_stream_b(path, items)
     return exp
 
 
-def deliver_auditory_cues(exp: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """HI-facing feel read: attach waiting onset cues to this experience, once.
+def _ingest_stream_b(path: Any, stream_a_items: List[Dict[str, Any]]) -> None:
+    from SensoryCortex.heard import hold_speech_for_delivery
 
-    Returns a copy when cues are attached, so a cached experience never keeps
-    the cue and repeats it.
+    has_gap = any(item.get("kind") == "gap" for item in stream_a_items)
+    sb_results: List[Dict[str, Any]] = []
+    if hasattr(path, "drain_stream_b_results"):
+        try:
+            sb_results = list(path.drain_stream_b_results() or [])
+        except Exception:
+            sb_results = []
+    if not has_gap and not sb_results:
+        return
+
+    store = None
+    try:
+        from HIAgent.memory.heard_conversations import default_heard_conversation_store
+
+        store = default_heard_conversation_store()
+    except Exception:
+        store = None
+
+    if has_gap and store is not None:
+        store.close_on_gap()
+
+    deliver: List[Dict[str, Any]] = []
+    for item in sb_results:
+        if item.get("provenance") != "hardware":
+            continue
+        status = item.get("status")
+        if status == "gap_interrupted":
+            if store is not None:
+                store.close_on_gap()
+            continue
+        if status == "words" and item.get("text"):
+            conv_id = None
+            if store is not None:
+                conv = store.record_utterance(
+                    str(item["text"]),
+                    hop_start=item.get("hop_start"),
+                    hop_end=item.get("hop_end"),
+                    t_start=item.get("t_start"),
+                    t_end=item.get("t_end"),
+                    source_path=str(item.get("source_path") or "hw:ics43434_stereo"),
+                    speaker=item.get("speaker"),
+                    sound_label=item.get("sound_label"),
+                )
+                conv_id = conv.id
+            rec = dict(item)
+            if conv_id is not None:
+                rec["conversation_id"] = conv_id
+            deliver.append(rec)
+        elif status == "decoder_fault":
+            deliver.append(dict(item))
+
+    if deliver:
+        hold_speech_for_delivery(deliver)
+
+
+def deliver_auditory_cues(exp: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """HI-facing feel read: attach waiting onset cues and heard words once.
+
+    Returns a copy when cues or heard words are attached, so a cached
+    experience never keeps them and repeats them.
     """
-    from SensoryCortex.heard import add_cues_to_delta, deliver_pending_cues
+    from SensoryCortex.heard import (
+        add_cues_to_delta,
+        deliver_pending_cues,
+        deliver_pending_speech,
+    )
 
     if not isinstance(exp, dict):
-        return exp  # nothing to deliver on; keep the cues for the next real read
+        return exp  # nothing to deliver on; keep cues/speech for the next real read
     cues = deliver_pending_cues()
-    if not cues:
+    speech = deliver_pending_speech()
+    if not cues and not speech:
         return exp
     out = dict(exp)
-    out["delta_from_last"] = add_cues_to_delta(out.get("delta_from_last"), cues)
+    if cues:
+        out["delta_from_last"] = add_cues_to_delta(out.get("delta_from_last"), cues)
+    if speech:
+        aud = dict(out.get("auditory") or {"modality": "auditory"})
+        aud["heard_words"] = speech
+        out["auditory"] = aud
     return out
 
 

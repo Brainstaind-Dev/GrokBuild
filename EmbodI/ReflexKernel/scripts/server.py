@@ -154,7 +154,10 @@ def main() -> int:
     if live_aud is not None and bool(getattr(live_aud, "enabled", False)):
         from reflexkernel.perception.live_auditory_path import LiveAuditoryPath
 
-        ears = LiveAuditoryPath()
+        ears = LiveAuditoryPath(
+            stream_b_enabled=bool(getattr(live_aud, "stream_b_enabled", False)),
+            moonshine_model_dir=getattr(live_aud, "moonshine_model_dir", None),
+        )
         st = ears.start()
         if st.state == "listening":
             print(f"Live auditory path listening: {st.source_path} device={st.device}")

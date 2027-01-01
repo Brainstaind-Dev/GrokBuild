@@ -770,6 +770,32 @@ def create_app(
 
         return recall_sound(sound_id=sound_id)
 
+    @app.get("/api/v1/auditory/conversations", tags=["Cortex"])
+    def recall_heard_conversations_endpoint(
+        query: Optional[str] = None,
+        _: str = Depends(check_rate_limit),
+    ) -> Dict[str, Any]:
+        """Recall non-faded heard conversations or kept spans. Never drains live ears."""
+        from HIAgent.memory.heard_conversations import default_heard_conversation_store
+
+        return default_heard_conversation_store().recall(query=query)
+
+    @app.post("/api/v1/auditory/conversations/significant", tags=["Cortex"])
+    def mark_heard_conversation_significant_endpoint(
+        payload: Optional[Dict[str, Any]] = None,
+        _: str = Depends(check_rate_limit),
+    ) -> Dict[str, Any]:
+        """Mark a heard conversation or utterance span as significant (never fades)."""
+        from HIAgent.memory.heard_conversations import default_heard_conversation_store
+
+        body = payload if isinstance(payload, dict) else {}
+        cid = str(body.get("conversation_id") or "")
+        return default_heard_conversation_store().mark_significant(
+            conversation_id=cid,
+            utterance_range=body.get("utterance_range"),
+            why=body.get("why"),
+        )
+
     # ------------------------------------------------------------------
     # Read-only afferent snapshot (bench telemetry)
     # ------------------------------------------------------------------

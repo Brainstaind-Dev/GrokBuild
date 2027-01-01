@@ -80,6 +80,10 @@ class LiveAuditoryConfig(BaseModel):
     # Policy at the point auditory items enter the mind's experience.
     # "pass_through" is the default and matches how touch is presented now.
     mind_policy: str = "pass_through"
+    # Opt-in Stream B speech reader (on-Pi PhraseDecoder). Default off.
+    stream_b_enabled: bool = False
+    # Local directory holding Moonshine Base ONNX files (optional; never downloaded).
+    moonshine_model_dir: Optional[str] = None
 
 
 class PerceptionConfig(BaseModel):

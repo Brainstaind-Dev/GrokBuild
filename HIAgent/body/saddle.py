@@ -194,6 +194,27 @@ class SaddleBodyBackend:
         query = {"sound_id": str(sound_id)} if sound_id else None
         return self._request("GET", "/api/v1/auditory/kept", query=query)
 
+    def recall_heard_conversations(
+        self, query: Optional[str] = None
+    ) -> Dict[str, Any]:
+        q = {"query": str(query)} if query else None
+        return self._request("GET", "/api/v1/auditory/conversations", query=q)
+
+    def mark_heard_conversation_significant(
+        self,
+        conversation_id: str,
+        utterance_range: Optional[Any] = None,
+        why: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"conversation_id": str(conversation_id)}
+        if utterance_range is not None:
+            body["utterance_range"] = list(utterance_range)
+        if why is not None:
+            body["why"] = str(why)
+        return self._request(
+            "POST", "/api/v1/auditory/conversations/significant", body=body
+        )
+
     def status(self) -> Dict[str, Any]:
         health = self._request("GET", "/health")
         cortex = self._request("GET", "/api/v1/cortex/status")
