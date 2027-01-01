@@ -7,6 +7,7 @@ Soft dependencies: functions degrade gracefully if RK or network libs missing.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import threading
 import time
@@ -158,24 +159,79 @@ def _attach_auditory(exp: Dict[str, Any]) -> Dict[str, Any]:
     line = current_heard_line()
     if line is not None:
         exp["auditory"]["heard_line"] = line
+
+    # Stream B speech content (H-q / H-r / H-s): memory was written by the
+    # Stream B worker. Hold new words / decoder_fault items for deliver-once
+    # HI delivery.
+    _ingest_stream_b(path, items)
     return exp
 
 
-def deliver_auditory_cues(exp: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """HI-facing feel read: attach waiting onset cues to this experience, once.
+_LOG = logging.getLogger(__name__)
 
-    Returns a copy when cues are attached, so a cached experience never keeps
-    the cue and repeats it.
+
+def _ingest_stream_b(path: Any, stream_a_items: List[Dict[str, Any]]) -> None:
+    """Hand already-stored Stream B speech to the mind. No memory disk IO here.
+
+    The Stream B worker writes conversations and applies gaps in hop order.
     """
-    from SensoryCortex.heard import add_cues_to_delta, deliver_pending_cues
+    from SensoryCortex.heard import hold_speech_for_delivery
+
+    if not hasattr(path, "drain_stream_b_results"):
+        return
+    try:
+        sb_results = list(path.drain_stream_b_results() or [])
+        deliver: List[Dict[str, Any]] = []
+        for item in sb_results:
+            if item.get("provenance") != "hardware":
+                continue
+            status = item.get("status")
+            if status == "words" and str(item.get("text") or "").strip():
+                deliver.append(dict(item))
+            elif status == "decoder_fault":
+                deliver.append(dict(item))
+        if deliver:
+            hold_speech_for_delivery(deliver)
+    except Exception as exc:
+        _LOG.exception("Stream B result drain failed")
+        hold_speech_for_delivery(
+            [
+                {
+                    "modality": "auditory",
+                    "provenance": "hardware",
+                    "status": "decoder_fault",
+                    "text": None,
+                    "fault_reason": f"Stream B result drain failed: {exc}",
+                }
+            ]
+        )
+
+
+def deliver_auditory_cues(exp: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """HI-facing feel read: attach waiting onset cues and heard words once.
+
+    Returns a copy when cues or heard words are attached, so a cached
+    experience never keeps them and repeats them.
+    """
+    from SensoryCortex.heard import (
+        add_cues_to_delta,
+        deliver_pending_cues,
+        deliver_pending_speech,
+    )
 
     if not isinstance(exp, dict):
-        return exp  # nothing to deliver on; keep the cues for the next real read
+        return exp  # nothing to deliver on; keep cues/speech for the next real read
     cues = deliver_pending_cues()
-    if not cues:
+    speech = deliver_pending_speech()
+    if not cues and not speech:
         return exp
     out = dict(exp)
-    out["delta_from_last"] = add_cues_to_delta(out.get("delta_from_last"), cues)
+    if cues:
+        out["delta_from_last"] = add_cues_to_delta(out.get("delta_from_last"), cues)
+    if speech:
+        aud = dict(out.get("auditory") or {"modality": "auditory"})
+        aud["heard_words"] = speech
+        out["auditory"] = aud
     return out
 
 

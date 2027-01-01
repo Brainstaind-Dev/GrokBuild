@@ -28,6 +28,7 @@ Timeline: both timers count hops on the audio path's own hop timeline
 """
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any, Dict, Iterable, List, Optional, Protocol
 
@@ -228,6 +229,38 @@ def deliver_pending_cues() -> List[str]:
         return cues
 
 
+_PENDING_SPEECH: List[Dict[str, Any]] = []
+
+
+def hold_speech_for_delivery(items: Iterable[Dict[str, Any]]) -> None:
+    """Queue Stream B heard-speech items for the next HI-facing feel read."""
+    with _LOCK:
+        for item in items:
+            if isinstance(item, dict):
+                from reflexkernel.perception.stream_b_speech import STREAM_B_RESULTS_MAX
+
+                if len(_PENDING_SPEECH) >= STREAM_B_RESULTS_MAX:
+                    del _PENDING_SPEECH[0]
+                    logging.getLogger(__name__).warning(
+                        "Heard-speech delivery buffer full; dropped the oldest undelivered item"
+                    )
+                _PENDING_SPEECH.append(dict(item))
+
+
+def deliver_pending_speech() -> List[Dict[str, Any]]:
+    """Take the heard-speech items waiting for the HI, once."""
+    with _LOCK:
+        out = list(_PENDING_SPEECH)
+        _PENDING_SPEECH.clear()
+        return out
+
+
+def clear_pending_speech() -> None:
+    with _LOCK:
+        _PENDING_SPEECH.clear()
+
+
 def clear_pending_delivery() -> None:
     with _LOCK:
         _PENDING_DELIVERY.clear()
+        _PENDING_SPEECH.clear()

@@ -43,6 +43,8 @@ class ToolRegistry:
             "recall": self._recall,
             "keep_sound": self._keep_sound,
             "recall_sound": self._recall_sound,
+            "recall_heard_conversations": self._recall_heard_conversations,
+            "mark_heard_conversation_significant": self._mark_heard_conversation_significant,
             "inject_thought": self._inject_thought,
             "send_reward": self._send_reward,
             "inject_stimulus": self._inject_stimulus,
@@ -87,7 +89,11 @@ class ToolRegistry:
             }
         raw = self.backend.feel(force=bool(force))
         # Feel-Mind: LLM sees feel_line only. Full pattern is logged by the agent.
-        from HIAgent.llm.prompts import extract_feel_line, extract_heard_line
+        from HIAgent.llm.prompts import (
+            extract_feel_line,
+            extract_heard_line,
+            extract_heard_speech_line,
+        )
 
         if raw.get("ok") is False:
             return raw
@@ -99,6 +105,9 @@ class ToolRegistry:
         heard = extract_heard_line(raw)
         if heard:
             out["heard_line"] = heard
+        speech = extract_heard_speech_line(raw)
+        if speech:
+            out["heard_speech"] = speech
         if raw.get("gated"):
             out["gated"] = True
         if raw.get("paused"):
@@ -135,6 +144,28 @@ class ToolRegistry:
 
     def _recall_sound(self, sound_id: Optional[str] = None, **_: Any) -> Dict[str, Any]:
         return self.backend.recall_sound(sound_id=sound_id)
+
+    def _recall_heard_conversations(
+        self, query: Optional[str] = None, conversation_id: Optional[str] = None, **_: Any
+    ) -> Dict[str, Any]:
+        if conversation_id:
+            return self.backend.recall_heard_conversations(
+                query=query, conversation_id=conversation_id
+            )
+        return self.backend.recall_heard_conversations(query=query)
+
+    def _mark_heard_conversation_significant(
+        self,
+        conversation_id: str,
+        utterance_range: Optional[Any] = None,
+        why: Optional[str] = None,
+        **_: Any,
+    ) -> Dict[str, Any]:
+        return self.backend.mark_heard_conversation_significant(
+            conversation_id=conversation_id,
+            utterance_range=utterance_range,
+            why=why,
+        )
 
     def _check_inject_cooldown(self) -> Optional[Dict[str, Any]]:
         now = time.monotonic()

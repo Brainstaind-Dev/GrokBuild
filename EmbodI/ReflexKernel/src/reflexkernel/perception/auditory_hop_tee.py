@@ -49,11 +49,17 @@ HOP_S: float = HOP / SAMPLE_RATE
 REASON_TEE_OVERRUN: str = "TEE_OVERRUN"  # subscriber queue full: record not delivered
 REASON_INVALID_HOP: str = "INVALID_HOP"  # virtual sim: wrong shape / non-finite hop
 
-# Stream B span status (spec: words / no_words / gap_interrupted).
+# Stream B span status (spec: words / no_words / gap_interrupted / decoder_fault, H-s).
 STATUS_WORDS: str = "words"
 STATUS_NO_WORDS: str = "no_words"
 STATUS_GAP_INTERRUPTED: str = "gap_interrupted"
-SPAN_STATUSES = frozenset({STATUS_WORDS, STATUS_NO_WORDS, STATUS_GAP_INTERRUPTED})
+STATUS_DECODER_FAULT: str = "decoder_fault"
+SPAN_STATUSES = frozenset({
+    STATUS_WORDS,
+    STATUS_NO_WORDS,
+    STATUS_GAP_INTERRUPTED,
+    STATUS_DECODER_FAULT,
+})
 
 # Bob's framing: the two streams are peers, presented side by side.
 FRAMING_SIDE_BY_SIDE: str = "side_by_side"
@@ -106,6 +112,7 @@ class HopRecord:
     error: Optional[str] = None
     gap_hop_start: Optional[int] = None  # TEE_OVERRUN: first lost hop_index
     gap_hop_end: Optional[int] = None  # TEE_OVERRUN: last lost hop_index
+    hold: Optional[str] = None  # Stream A hold for this same hop
 
     def __post_init__(self) -> None:
         if self.ok and (self.hop is None or self.reason is not None):
@@ -282,7 +289,10 @@ class HopTee:
             idx = self._next_index
             self._next_index += 1
             header = self._header(idx)
-            rec = HopRecord(header=header, ok=True, reason=None, hop=_readonly_copy(hop))
+            rec = HopRecord(
+                header=header, ok=True, reason=None, hop=_readonly_copy(hop),
+                hold=(str(pattern["hold"]) if pattern is not None and pattern.get("hold") is not None else None),
+            )
             a_rec = StreamARecord(
                 header=header, ok=True, reason=None,
                 pattern=copy.deepcopy(dict(pattern)) if pattern is not None else None,
@@ -377,6 +387,7 @@ class SpeechSpan:
     t_end: float
     status: str
     text: Optional[str] = None
+    fault_reason: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.status not in SPAN_STATUSES:
@@ -387,6 +398,8 @@ class SpeechSpan:
             raise ValueError("status 'words' requires text")
         if self.status != STATUS_WORDS and self.text:
             raise ValueError(f"status {self.status!r} carries no text")
+        if self.status != STATUS_DECODER_FAULT and self.fault_reason is not None:
+            raise ValueError(f"status {self.status!r} carries no fault_reason")
 
     @property
     def stream_key(self) -> Tuple[str, str, str]:
@@ -506,6 +519,10 @@ __all__ = [
     "REASON_INVALID_HOP",
     "REASON_TEE_OVERRUN",
     "SideBySideJoin",
+    "STATUS_DECODER_FAULT",
+    "STATUS_GAP_INTERRUPTED",
+    "STATUS_NO_WORDS",
+    "STATUS_WORDS",
     "SpeechSpan",
     "StreamARecord",
     "VirtualAuditorySimStepper",

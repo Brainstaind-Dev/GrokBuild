@@ -49,6 +49,8 @@ server = [
 mcp = ["mcp>=1.2.0,<2"]
 # Raspberry Pi hardware I2C (ADS1115 via smbus2) — keeps the Pi venv self-contained.
 pi = ["smbus2>=0.4.3", "sounddevice>=0.5.6,<0.6"]
+# Optional on-Pi Stream B speech decoder (Moonshine Base via bundled C++ ONNX Runtime).
+asr = ["moonshine-voice>=0.1.6"]
 dev = [
   "pytest>=7.4",
   "pytest-asyncio>=0.21",

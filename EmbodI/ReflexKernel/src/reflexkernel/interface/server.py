@@ -770,6 +770,33 @@ def create_app(
 
         return recall_sound(sound_id=sound_id)
 
+    @app.get("/api/v1/auditory/conversations", tags=["Cortex"])
+    def recall_heard_conversations_endpoint(
+        query: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        _: str = Depends(check_rate_limit),
+    ) -> Dict[str, Any]:
+        """Recall non-faded heard conversations or kept spans. Never drains live ears."""
+        from HIAgent.memory.heard_conversations import default_heard_conversation_store
+
+        return default_heard_conversation_store().recall(query=query, conversation_id=conversation_id)
+
+    @app.post("/api/v1/auditory/conversations/significant", tags=["Cortex"])
+    def mark_heard_conversation_significant_endpoint(
+        payload: Optional[Dict[str, Any]] = None,
+        _: str = Depends(check_rate_limit),
+    ) -> Dict[str, Any]:
+        """Mark a heard conversation or utterance span as significant (never fades)."""
+        from HIAgent.memory.heard_conversations import default_heard_conversation_store
+
+        body = payload if isinstance(payload, dict) else {}
+        cid = str(body.get("conversation_id") or "")
+        return default_heard_conversation_store().mark_significant(
+            conversation_id=cid,
+            utterance_range=body.get("utterance_range"),
+            why=body.get("why"),
+        )
+
     # ------------------------------------------------------------------
     # Read-only afferent snapshot (bench telemetry)
     # ------------------------------------------------------------------
@@ -1130,13 +1157,38 @@ def run_server(
     effective_port = port or (server_config.port if server_config else 8000)
 
     logger.info("Starting ReflexKernel remote server on http://%s:%d", effective_host, effective_port)
-    uvicorn.run(
-        app,
-        host=effective_host,
-        port=effective_port,
-        log_level=log_level,
-        access_log=True,
-    )
+    # Saddle owns the live heard memory when launched directly. An existing
+    # owner (scripts/server.py or the live Stream B path) keeps its own lifetime.
+    owned_heard = None
+    heard_module = None
+    try:
+        from HIAgent.memory import heard_conversations as heard_module
+
+        if (
+            heard_module._DEFAULT_STORE is None
+            or not heard_module._DEFAULT_STORE.advance_awake_clock
+        ) and heard_module.default_heard_conversations_path().exists():
+            candidate = heard_module.open_owned_heard_conversation_store()
+            if candidate.advance_awake_clock:
+                owned_heard = candidate
+                owned_heard.start_pruning(keep_until_exit=True)
+    except Exception:
+        logger.exception("Heard-conversation memory startup failed")
+    try:
+        uvicorn.run(
+            app,
+            host=effective_host,
+            port=effective_port,
+            log_level=log_level,
+            access_log=True,
+        )
+    finally:
+        if owned_heard is not None and heard_module is not None:
+            try:
+                if heard_module._DEFAULT_STORE is owned_heard:
+                    heard_module.close_default_heard_conversation_store()
+            except Exception:
+                logger.exception("Heard-conversation memory shutdown failed")
 
 
 __all__ = ["create_app", "run_server", "EventBroadcaster", "SimpleRateLimiter"]

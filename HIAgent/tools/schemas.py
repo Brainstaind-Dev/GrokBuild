@@ -86,6 +86,59 @@ def build_xai_tools() -> List[Any]:
             },
         ),
         tool(
+            name="recall_heard_conversations",
+            description=(
+                "Recall heard conversations or kept utterance spans from your "
+                "memory, with timestamps. Non-significant conversations fade "
+                "after 7 days. Searching or opening by id restarts that week; "
+                "listing without either does not. Does not consume live hearing items."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional text to filter recalled conversations or spans",
+                    },
+                    "conversation_id": {
+                        "type": "string",
+                        "description": "Optional id of one conversation or kept span to open",
+                    }
+                },
+                "required": [],
+            },
+        ),
+        tool(
+            name="mark_heard_conversation_significant",
+            description=(
+                "Mark a heard conversation (or an inclusive [start, end] utterance "
+                "span of it) as significant (lessons, care) so it never fades. "
+                "When utterance_range is given, that span is stored as its own "
+                "significant item and the rest of the conversation still fades."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "conversation_id": {
+                        "type": "string",
+                        "description": "ID of the heard conversation to mark significant",
+                    },
+                    "utterance_range": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 0},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "Optional inclusive [start, end] 0-based utterance indices to keep as a span",
+                    },
+                    "why": {
+                        "type": "string",
+                        "description": "Optional note on why it is significant (e.g. lessons, care)",
+                    },
+                },
+                "required": ["conversation_id"],
+            },
+        ),
+        tool(
             name="recall",
             description="Recall recent high-arousal embodied experiences from Cortex memory.",
             parameters={

@@ -151,10 +151,34 @@ def main() -> int:
     ears = None
     witness = None
     live_aud = getattr(cfg.perception, "live_auditory", None)
+
+    # Remove faded heard conversations at startup, including when the ears are
+    # absent. Existing memory still fades even if Stream B has been turned off.
+    grok_root = str(ROOT.parents[1])
+    if grok_root not in sys.path:
+        sys.path.append(grok_root)
+    try:
+        from HIAgent.memory.heard_conversations import (
+            default_heard_conversations_path,
+            open_owned_heard_conversation_store,
+        )
+
+        stream_b = live_aud is not None and bool(getattr(live_aud, "enabled", False)) and bool(
+            getattr(live_aud, "stream_b_enabled", False)
+        )
+        if default_heard_conversations_path().exists() or stream_b:
+            heard_store = open_owned_heard_conversation_store()
+            heard_store.start_pruning(keep_until_exit=True)
+    except Exception as exc:
+        print(f"Heard-conversation memory startup failed: {exc}", file=sys.stderr)
+
     if live_aud is not None and bool(getattr(live_aud, "enabled", False)):
         from reflexkernel.perception.live_auditory_path import LiveAuditoryPath
 
-        ears = LiveAuditoryPath()
+        ears = LiveAuditoryPath(
+            stream_b_enabled=bool(getattr(live_aud, "stream_b_enabled", False)),
+            moonshine_model_dir=getattr(live_aud, "moonshine_model_dir", None),
+        )
         st = ears.start()
         if st.state == "listening":
             print(f"Live auditory path listening: {st.source_path} device={st.device}")
@@ -211,6 +235,12 @@ def main() -> int:
                 witness.stop()
             if kernel._running:
                 kernel.stop()
+            try:
+                from HIAgent.memory.heard_conversations import close_default_heard_conversation_store
+
+                close_default_heard_conversation_store()
+            except Exception as exc:
+                print(f"Heard-conversation memory shutdown failed: {exc}", file=sys.stderr)
             print("ReflexKernel server shutdown complete.")
     else:
         # No viz: normal blocking server
@@ -232,6 +262,12 @@ def main() -> int:
                 witness.stop()
             if kernel._running:
                 kernel.stop()
+            try:
+                from HIAgent.memory.heard_conversations import close_default_heard_conversation_store
+
+                close_default_heard_conversation_store()
+            except Exception as exc:
+                print(f"Heard-conversation memory shutdown failed: {exc}", file=sys.stderr)
             print("ReflexKernel server shutdown complete.")
 
 
