@@ -726,18 +726,30 @@ class StreamBRunner:
                     delivered = list(self._sink(res) or [])
                 except Exception as exc:
                     _LOG.exception("Stream B memory write failed")
-                    fault = replace(
-                        res,
-                        span=replace(
-                            res.span,
-                            status=STATUS_DECODER_FAULT,
-                            text=None,
-                            fault_reason=f"heard memory write failed: {exc}",
-                        ),
-                        gap_reason=None,
-                        conversation_break=True,
-                    )
-                    delivered = [fault.to_dict()]
+                    if (
+                        res.span.status == STATUS_WORDS
+                        and isinstance(res.span.text, str)
+                        and res.span.text.strip()
+                    ):
+                        unstored = res.to_dict()
+                        unstored["fault_reason"] = f"heard memory write failed: {exc}"
+                        unstored["memory_written"] = False
+                        unstored["conversation_break"] = True
+                        unstored.pop("gap_reason", None)
+                        delivered = [unstored]
+                    else:
+                        fault = replace(
+                            res,
+                            span=replace(
+                                res.span,
+                                status=STATUS_DECODER_FAULT,
+                                text=None,
+                                fault_reason=f"heard memory write failed: {exc}",
+                            ),
+                            gap_reason=None,
+                            conversation_break=True,
+                        )
+                        delivered = [fault.to_dict()]
                 self._buffer(delivered)
             elif res.span.status != STATUS_NO_WORDS:
                 self._buffer([res])

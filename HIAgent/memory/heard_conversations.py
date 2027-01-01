@@ -236,9 +236,11 @@ class HeardConversationStore:
         self._migrated = False
         self._owner_lock: Any = None
         self.advance_awake_clock = False
+        self._owner_refused = False
         self.lock_path = self.path.with_name(self.path.name + ".lock")
         if advance_awake_clock:
             self._acquire_owner_lock()
+            self._owner_refused = not self.advance_awake_clock
         try:
             self._load()
             with self._lock:
@@ -251,7 +253,7 @@ class HeardConversationStore:
             self._release_owner_lock()
             raise
 
-    def _acquire_owner_lock(self) -> None:
+    def _acquire_owner_lock(self, *, retry: bool = False) -> None:
         """Take the exclusive, non-blocking OS lock, or remain a reader."""
         fh = None
         try:
@@ -274,7 +276,8 @@ class HeardConversationStore:
         except OSError as exc:
             if fh is not None:
                 fh.close()
-            _LOG.warning(
+            _LOG.log(
+                logging.DEBUG if retry else logging.WARNING,
                 "Refused awake-clock ownership of %s (%s); opening read-only, "
                 "this store will not advance or write the clock",
                 self.path, exc,
@@ -303,6 +306,37 @@ class HeardConversationStore:
             finally:
                 # Keep the lock file itself so all processes lock the same inode.
                 fh.close()
+
+    def _retry_owner_unlocked(self) -> None:
+        """Non-blocking retry for a store that requested ownership and was refused."""
+        if not self._owner_refused or self._closed or self.advance_awake_clock:
+            return
+        self._acquire_owner_lock(retry=True)
+        if not self.advance_awake_clock:
+            return
+        try:
+            # Start from the persisted clock. Time spent refused is not awake time.
+            self._conversations = []
+            self._awake = 0.0
+            self._migrated = False
+            self._load()
+            self._mono_last = float(self._monotonic())
+            if self._migrated:
+                self._save_unlocked()
+                self._migrated = False
+            self._prune_unlocked(float(self._clock()))
+        except BaseException:
+            self._release_owner_lock()
+            raise
+        self._owner_refused = False
+        _LOG.info("Acquired awake-clock ownership of %s", self.path)
+
+    def _can_run_timers(self) -> bool:
+        return not self._closed and (self.advance_awake_clock or self._owner_refused)
+
+    def _write_owner_unlocked(self) -> None:
+        self._retry_owner_unlocked()
+        self._require_owner_unlocked()
 
     def _require_owner_unlocked(self) -> None:
         if not self.advance_awake_clock or self._closed:
@@ -453,6 +487,7 @@ class HeardConversationStore:
     def checkpoint(self) -> None:
         """Atomically save the awake clock together with the conversations."""
         with self._lock:
+            self._retry_owner_unlocked()
             if self.advance_awake_clock and not self._closed and (
                 self.path.exists() or self._conversations
             ):
@@ -472,7 +507,7 @@ class HeardConversationStore:
         keep_until_exit: bool = False,
     ) -> None:
         """Prune now and start one periodic timer, independent of memory reads."""
-        if not self.advance_awake_clock or self._closed:
+        if not self._can_run_timers():
             return
         if keep_until_exit:
             self._keep_pruning_until_exit = True
@@ -506,7 +541,7 @@ class HeardConversationStore:
     ) -> None:
         """Periodically save the awake clock while the body is running."""
         with self._timer_lock:
-            if self._closed or not self.advance_awake_clock:
+            if not self._can_run_timers():
                 return
             if self._checkpoint_timer is not None and self._checkpoint_timer.is_alive():
                 return
@@ -547,9 +582,14 @@ class HeardConversationStore:
 
     def close(self) -> None:
         """Clean shutdown: save the awake clock, stop counting, release ownership."""
-        if not self.advance_awake_clock:
-            with self._lock:
+        with self._lock:
+            reader = not self.advance_awake_clock
+            if reader:
+                # A refused reader must not take ownership just to shut down.
                 self._closed = True
+                self._owner_refused = False
+        if reader:
+            self.stop_pruning()
             return
         self.stop_pruning()
         with self._lock:
@@ -575,7 +615,7 @@ class HeardConversationStore:
     def close_on_gap(self) -> bool:
         """End any open conversation on a gap (READ_ERROR, EARS_ABSENT, TEE_OVERRUN, ...)."""
         with self._lock:
-            self._require_owner_unlocked()
+            self._write_owner_unlocked()
             open_conv = self._open_conversation_unlocked()
             if open_conv is None:
                 return False
@@ -603,7 +643,7 @@ class HeardConversationStore:
         now = float(self._clock())
         pause_limit = self._effective_pause_s()
         with self._lock:
-            self._require_owner_unlocked()
+            self._write_owner_unlocked()
             self._prune_unlocked(now)
             open_conv = self._open_conversation_unlocked()
             append_to_open = False
@@ -701,6 +741,8 @@ class HeardConversationStore:
         sought = bool(q or cid)
         resets = self._effective_recall_resets()
         with self._lock:
+            if resets and sought:
+                self._retry_owner_unlocked()
             if not self.advance_awake_clock or self._closed:
                 self._refresh_reader_unlocked()
             else:
@@ -761,6 +803,7 @@ class HeardConversationStore:
         cid = (conversation_id or "").strip()
         why_clean = str(why).strip() if why else None
         with self._lock:
+            self._retry_owner_unlocked()
             if not self.advance_awake_clock or self._closed:
                 return {
                     "ok": False,
@@ -858,8 +901,6 @@ def open_owned_heard_conversation_store() -> HeardConversationStore:
             return current
         path = current.path if current is not None else None
         owner = HeardConversationStore(path, advance_awake_clock=True)
-        if not owner.advance_awake_clock:
-            owner._owner_refused = True  # type: ignore[attr-defined]
         _DEFAULT_STORE = owner
         owner._checkpoint_until_exit = True  # type: ignore[attr-defined]
         owner.start_checkpointing()
@@ -957,16 +998,21 @@ class StreamBMemory:
                 memory_written = False
                 item.pop("conversation_id", None)
                 _LOG.exception("Stream B heard-conversation memory failed")
-                deliver.append(
-                    {
-                        "modality": "auditory",
-                        "provenance": "hardware",
-                        "status": "decoder_fault",
-                        "text": None,
-                        "fault_reason": f"heard memory write failed: {exc}",
-                        "memory_written": False,
-                    }
-                )
+                if is_words:
+                    # The words were decoded. Deliver them once below, marked as
+                    # not stored, rather than reporting a decoder failure.
+                    item["fault_reason"] = f"heard memory write failed: {exc}"
+                else:
+                    deliver.append(
+                        {
+                            "modality": "auditory",
+                            "provenance": "hardware",
+                            "status": "decoder_fault",
+                            "text": None,
+                            "fault_reason": f"heard memory write failed: {exc}",
+                            "memory_written": False,
+                        }
+                    )
 
         if is_words or status == "decoder_fault":
             # The tick and feel paths only hand these to the mind.
