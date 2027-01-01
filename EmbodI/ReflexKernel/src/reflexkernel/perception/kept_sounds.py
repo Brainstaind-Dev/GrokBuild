@@ -24,6 +24,7 @@ this storage format.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -304,6 +305,15 @@ def _keep_sound(
     sound_id = uuid.uuid4().hex[:8]
     stem = f"{stamp}_{sound_id}"
 
+    if note is not None:
+        try:
+            str(note).strip().encode("utf-8")
+        except UnicodeEncodeError:
+            return {
+                "ok": False,
+                "error": "kept sound note cannot be encoded as UTF-8; no sound kept",
+            }
+
     target_dir.mkdir(parents=True, exist_ok=True)
     wav_path = target_dir / f"{stem}.wav"
     sha_path = target_dir / f"{stem}.wav.sha256"
@@ -358,24 +368,44 @@ def _keep_sound(
     return {"ok": True, "kept": record}
 
 
+def _fsync_directory(directory: Path) -> None:
+    """Persist directory entries where the platform supports directory syncing."""
+    if os.name == "nt":
+        return
+    fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        try:
+            os.fsync(fd)
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+                raise
+    finally:
+        os.close(fd)
+
+
 def _write_kept_files(files: List[Tuple[Path, bytes]]) -> None:
-    """Publish a kept sound atomically per file; remove only our own files on failure."""
+    """Publish complete kept sounds without overwriting; remove only our own files on failure."""
     owned: List[Path] = []
     temps: List[Path] = []
+    staged: List[Tuple[Path, Path]] = []
     try:
-        # Reserve every final name exclusively so an id collision never overwrites.
-        for final, _ in files:
-            with open(final, "xb"):
-                pass
-            owned.append(final)
         for final, data in files:
             temp = final.with_name(f".{final.name}.{uuid.uuid4().hex}.tmp")
             with open(temp, "xb") as fp:
                 temps.append(temp)
                 fp.write(data)
-            os.replace(temp, final)
+                fp.flush()
+                os.fsync(fp.fileno())
+            staged.append((temp, final))
+        for temp, final in staged:
+            # Hard links expose only complete files and fail if the final name exists.
+            os.link(temp, final)
+            owned.append(final)
+            temp.unlink()
             temps.remove(temp)
-    except OSError:
+        if files:
+            _fsync_directory(files[0][0].parent)
+    except BaseException:
         for leftover in temps + owned:
             try:
                 leftover.unlink(missing_ok=True)

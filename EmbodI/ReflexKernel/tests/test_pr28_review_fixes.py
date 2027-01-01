@@ -114,20 +114,20 @@ def test_keep_sound_refuses_empty_preroll_or_ears_no_longer_listening(ears, tmp_
 
 def _fail_sidecar(monkeypatch, mode):
     """Fail while creating or publishing the JSON sidecar."""
-    real_replace = os.replace
+    real_link = os.link
     real_write = Path.write_text
 
-    def replace(src, dst):
+    def link(src, dst):
         if str(dst).endswith(".json") and mode == "json":
             raise OSError("simulated disk failure")
-        return real_replace(src, dst)
+        return real_link(src, dst)
 
     def write_text(self, *a, **k):
         if self.name.endswith(".json") and mode == "json":
             raise OSError("simulated disk failure")
         return real_write(self, *a, **k)
 
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "link", link)
     monkeypatch.setattr(Path, "write_text", write_text)
 
 
@@ -165,19 +165,19 @@ def test_saddle_keep_write_failure_is_not_500(ears, tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_kept_sound_files_are_published_with_atomic_replace(ears, tmp_path, monkeypatch):
+def test_kept_sound_files_are_published_with_atomic_link(ears, tmp_path, monkeypatch):
     step(ears, 15)
-    real_replace = os.replace
+    real_link = os.link
     published = []
 
-    def replace(src, dst):
+    def link(src, dst):
         src, dst = Path(src), Path(dst)
         assert src.parent == dst.parent
         assert src.stat().st_size > 0
         published.append(dst.name)
-        return real_replace(src, dst)
+        return real_link(src, dst)
 
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "link", link)
     res = ks.keep_sound(keep_dir=tmp_path)
     assert res["ok"] is True
     wav = Path(res["kept"]["clip"]["path"])
