@@ -296,7 +296,7 @@ def test_speaker_source_default_and_fake_speaker_rendering():
 
 def test_conversation_pause_grouping_and_gap_splitting(tmp_path):
     clk = FakeClock(1_700_000_000.0)
-    store = HeardConversationStore(tmp_path / "heard.json", clock=clk, monotonic_clock=clk)
+    store = HeardConversationStore(tmp_path / "heard.json", clock=clk, monotonic_clock=clk, advance_awake_clock=True)
 
     # Utterance 0 and 1 separated by <= AUDITORY_CONVERSATION_PAUSE_S -> same conversation
     pause_hops = int(AUDITORY_CONVERSATION_PAUSE_S / HOP_SECONDS)
@@ -334,7 +334,7 @@ def test_conversation_pause_grouping_and_gap_splitting(tmp_path):
 def test_fade_removes_text_completely_and_significant_never_fades(tmp_path):
     clk = FakeClock(1_700_000_000.0)
     path = tmp_path / "heard.json"
-    store = HeardConversationStore(path, clock=clk, monotonic_clock=clk)
+    store = HeardConversationStore(path, clock=clk, monotonic_clock=clk, advance_awake_clock=True)
 
     c_plain = store.record_utterance("transient secret phrase")
     store.close_on_gap()
@@ -367,7 +367,7 @@ def test_fade_removes_text_completely_and_significant_never_fades(tmp_path):
 def test_span_keep_stays_significant_while_remainder_fades(tmp_path):
     clk = FakeClock(1_700_000_000.0)
     path = tmp_path / "heard.json"
-    store = HeardConversationStore(path, clock=clk, monotonic_clock=clk)
+    store = HeardConversationStore(path, clock=clk, monotonic_clock=clk, advance_awake_clock=True)
 
     c = store.record_utterance("opening small talk", hop_start=0, hop_end=2)
     store.record_utterance("take care of the garden", hop_start=3, hop_end=6)
@@ -395,7 +395,7 @@ def test_span_keep_stays_significant_while_remainder_fades(tmp_path):
 def test_recall_resets_fade_when_flag_enabled(tmp_path):
     assert HEARD_CONVERSATIONS_RECALL_RESETS_FADE is True
     clk = FakeClock(1_700_000_000.0)
-    store = HeardConversationStore(tmp_path / "heard.json", clock=clk, monotonic_clock=clk)
+    store = HeardConversationStore(tmp_path / "heard.json", clock=clk, monotonic_clock=clk, advance_awake_clock=True)
     c = store.record_utterance("remembered midway")
 
     # Recall at day 5 resets fade timer
@@ -458,7 +458,7 @@ def test_deliver_once_and_recall_never_consumes_live_items(tmp_path):
     reset_heard_state()
     clear_pending_delivery()
     clk = FakeClock(1_700_000_000.0)
-    store = HeardConversationStore(tmp_path / "heard.json", clock=clk, monotonic_clock=clk)
+    store = HeardConversationStore(tmp_path / "heard.json", clock=clk, monotonic_clock=clk, advance_awake_clock=True)
     set_default_heard_conversation_store(store)
 
     from reflexkernel.perception.live_auditory_path import _register
@@ -534,7 +534,7 @@ def test_deliver_once_and_recall_never_consumes_live_items(tmp_path):
 
 def test_tools_wire_through_registry(tmp_path):
     clk = FakeClock(1_700_000_000.0)
-    store = HeardConversationStore(tmp_path / "heard.json", clock=clk, monotonic_clock=clk)
+    store = HeardConversationStore(tmp_path / "heard.json", clock=clk, monotonic_clock=clk, advance_awake_clock=True)
     c = store.record_utterance("remember this lesson")
 
     class FakeBackend:

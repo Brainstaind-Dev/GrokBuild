@@ -196,7 +196,7 @@ class Live:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     clock = Clock()
-    store = hc.HeardConversationStore(tmp_path / "heard.json", clock=clock, monotonic_clock=clock)
+    store = hc.HeardConversationStore(tmp_path / "heard.json", clock=clock, monotonic_clock=clock, advance_awake_clock=True)
     hc.set_default_heard_conversation_store(store)
     monkeypatch.setenv(hc.ENV_HEARD_CONVERSATIONS_PATH, str(tmp_path / "heard.json"))
     clear_pending_delivery()
@@ -234,7 +234,10 @@ def env(tmp_path, monkeypatch):
             event.set()
         for l in lives:
             l.close()
-        hc.reset_default_heard_conversation_store()
+        try:
+            hc.reset_default_heard_conversation_store()
+        finally:
+            store.close()
         clear_pending_delivery()
         reset_heard_state()
 
@@ -371,13 +374,15 @@ def test_02b_pause_counts_quiet_states_across_empty_decodes(env):
 def test_03_prune_on_load(tmp_path):
     clock = Clock()
     path = tmp_path / "heard.json"
-    store = hc.HeardConversationStore(path, clock=clock, monotonic_clock=clock)
+    store = hc.HeardConversationStore(path, clock=clock, monotonic_clock=clock, advance_awake_clock=True)
     store.record_utterance("old words")
     store.close_on_gap()
     kept = store.record_utterance("kept words")
     store.mark_significant(kept.id)
     clock.t += hc.HEARD_CONVERSATIONS_FADE_S + 1
-    hc.HeardConversationStore(path, clock=clock, monotonic_clock=clock)
+    store.checkpoint()  # the awake time was saved before the next load
+    store.close()
+    hc.HeardConversationStore(path, clock=clock, monotonic_clock=clock, advance_awake_clock=True)
     disk = path.read_text(encoding="utf-8")
     assert "old words" not in disk
     assert "kept words" in disk
@@ -395,7 +400,7 @@ def test_03_prune_at_live_startup_and_periodic_timer(env):
 
 def test_03_periodic_timer_prunes_without_memory_reads(tmp_path):
     clock = Clock()
-    store = hc.HeardConversationStore(tmp_path / "heard.json", clock=clock, monotonic_clock=clock)
+    store = hc.HeardConversationStore(tmp_path / "heard.json", clock=clock, monotonic_clock=clock, advance_awake_clock=True)
     store.record_utterance("fade while idle")
     tick = threading.Event()
     pruned = threading.Event()
@@ -542,8 +547,11 @@ def test_07_corrupt_store_is_moved_aside_live(tmp_path, monkeypatch, content):
         assert "new words" in path.read_text(encoding="utf-8")
 
         # A second corruption never overwrites the first backup.
+        if l is not None:
+            l.close()
+        hc.reset_default_heard_conversation_store()
         path.write_bytes(b"second broken file")
-        hc.HeardConversationStore(path, clock=Clock(), monotonic_clock=Clock())
+        hc.HeardConversationStore(path, clock=Clock(), monotonic_clock=Clock(), advance_awake_clock=True)
         backups = list(tmp_path.glob("heard.json*.corrupt"))
         assert sorted(p.read_bytes() for p in backups) == sorted([content, b"second broken file"])
     finally:
@@ -553,23 +561,23 @@ def test_07_corrupt_store_is_moved_aside_live(tmp_path, monkeypatch, content):
         clear_pending_delivery()
 
 
-def test_08_backward_wall_clock_does_not_freeze_fade(tmp_path, caplog):
+def test_08_wall_clock_changes_do_not_affect_awake_fade(tmp_path):
     wall = Clock()
     mono = Clock(100.0)
     path = tmp_path / "heard.json"
-    store = hc.HeardConversationStore(path, clock=wall, monotonic_clock=mono)
+    store = hc.HeardConversationStore(path, clock=wall, monotonic_clock=mono, advance_awake_clock=True)
     store.record_utterance("words before clock change")
     saved = json.loads(path.read_text())["conversations"][0]
     assert saved["last_touched_at"] == wall.t
 
     wall.t -= 30 * 24 * 3600
     mono.t += 10
-    with caplog.at_level(logging.WARNING):
-        assert store.prune_faded() == 0
-    assert any("negative" in r.getMessage().lower() for r in caplog.records)
+    assert store.prune_faded() == 0
+
+    wall.t += 100 * 24 * 3600
+    assert store.prune_faded() == 0
 
     mono.t += hc.HEARD_CONVERSATIONS_FADE_S
-    wall.t += hc.HEARD_CONVERSATIONS_FADE_S
     assert store.prune_faded() == 1
     assert "words before clock change" not in path.read_text(encoding="utf-8")
 
@@ -652,7 +660,7 @@ def test_10_drain_exception_is_logged_and_surfaced_live(env, caplog):
 
 def test_recall_listing_does_not_reset_fade_but_query_and_id_do(tmp_path):
     clock = Clock()
-    store = hc.HeardConversationStore(tmp_path / "heard.json", clock=clock, monotonic_clock=clock)
+    store = hc.HeardConversationStore(tmp_path / "heard.json", clock=clock, monotonic_clock=clock, advance_awake_clock=True)
     first = store.record_utterance("listed only")
     store.close_on_gap()
     second = store.record_utterance("searched garden")
@@ -697,6 +705,7 @@ def test_final_failed_memory_write_is_marked_false_and_rendered_as_fault_live(en
     assert line is not None
     assert "not stored in memory" in line
     assert env.conversations() == []
+    env.mp.delattr(env.store, "_save_unlocked")
 
 
 def test_final_successful_memory_write_is_marked_true_live(env):
@@ -771,11 +780,11 @@ def test_final_unicode_line_separators_are_escaped_live(env, codepoint):
     assert len(line.splitlines()) == 1
 
 
-def test_final_forward_wall_clock_correction_fades_at_next_periodic_prune(tmp_path):
+def test_final_periodic_prune_fades_by_awake_time_not_wall_clock(tmp_path):
     wall = Clock()
     mono = Clock(100.0)
     path = tmp_path / "heard.json"
-    store = hc.HeardConversationStore(path, clock=wall, monotonic_clock=mono)
+    store = hc.HeardConversationStore(path, clock=wall, monotonic_clock=mono, advance_awake_clock=True)
     store.record_utterance("old forgotten words")
     store.close_on_gap()
     kept = store.record_utterance("significant words")
@@ -799,8 +808,8 @@ def test_final_forward_wall_clock_correction_fades_at_next_periodic_prune(tmp_pa
     store.start_pruning(timer_wait=timer_wait)
     try:
         store.prune_faded = prune
-        wall.t += hc.HEARD_CONVERSATIONS_FADE_S + 1
-        mono.t += 1
+        wall.t -= 10
+        mono.t += hc.HEARD_CONVERSATIONS_FADE_S + 1
         tick.set()
         wait(pruned)
         disk = path.read_text(encoding="utf-8")

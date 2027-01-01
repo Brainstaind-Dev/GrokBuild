@@ -159,12 +159,15 @@ def main() -> int:
         sys.path.append(grok_root)
     try:
         from HIAgent.memory.heard_conversations import (
-            default_heard_conversation_store,
             default_heard_conversations_path,
+            open_owned_heard_conversation_store,
         )
 
-        if default_heard_conversations_path().exists():
-            heard_store = default_heard_conversation_store()
+        stream_b = live_aud is not None and bool(getattr(live_aud, "enabled", False)) and bool(
+            getattr(live_aud, "stream_b_enabled", False)
+        )
+        if default_heard_conversations_path().exists() or stream_b:
+            heard_store = open_owned_heard_conversation_store()
             heard_store.start_pruning(keep_until_exit=True)
     except Exception as exc:
         print(f"Heard-conversation memory startup failed: {exc}", file=sys.stderr)
@@ -232,6 +235,12 @@ def main() -> int:
                 witness.stop()
             if kernel._running:
                 kernel.stop()
+            try:
+                from HIAgent.memory.heard_conversations import close_default_heard_conversation_store
+
+                close_default_heard_conversation_store()
+            except Exception as exc:
+                print(f"Heard-conversation memory shutdown failed: {exc}", file=sys.stderr)
             print("ReflexKernel server shutdown complete.")
     else:
         # No viz: normal blocking server
@@ -253,6 +262,12 @@ def main() -> int:
                 witness.stop()
             if kernel._running:
                 kernel.stop()
+            try:
+                from HIAgent.memory.heard_conversations import close_default_heard_conversation_store
+
+                close_default_heard_conversation_store()
+            except Exception as exc:
+                print(f"Heard-conversation memory shutdown failed: {exc}", file=sys.stderr)
             print("ReflexKernel server shutdown complete.")
 
 

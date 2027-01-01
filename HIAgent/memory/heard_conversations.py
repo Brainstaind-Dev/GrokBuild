@@ -11,6 +11,9 @@ Grouping (confirmed by Bob, 2026-12-31):
 
 Depreciation / fade (Bob's ruling, 2026-12-31):
   - HEARD_CONVERSATIONS_FADE_S = 7 days (Bob's number).
+  - Fade counts only awake time, while the body is running (Bob, 2026-12-31
+    10:53 PM CT: "I would say they should only count awake time." Time spent
+    off is never added. Wall-clock timestamps are display stamps only.
   - Significant conversations (and significant kept spans) never fade.
   - Faded conversations are actually removed from memory and disk (text gone,
     no shadow copy).
@@ -19,8 +22,10 @@ Depreciation / fade (Bob's ruling, 2026-12-31):
 """
 from __future__ import annotations
 
+import atexit
 import json
 import logging
+import math
 import os
 import tempfile
 import threading
@@ -45,6 +50,9 @@ HEARD_CONVERSATIONS_RECALL_RESETS_FADE: bool = True
 # HEARD_CONVERSATIONS_FADE_S.
 HEARD_CONVERSATIONS_PRUNE_INTERVAL_S: float = 3600.0
 
+# PLACEHOLDER, for Bob to tune: how often the cumulative awake clock is saved.
+AWAKE_CLOCK_CHECKPOINT_S: float = 60.0
+
 _LOG = logging.getLogger(__name__)
 
 ENV_HEARD_CONVERSATIONS_PATH = "EMBODI_HEARD_CONVERSATIONS_PATH"
@@ -55,6 +63,15 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 def default_heard_conversations_path() -> Path:
     env = os.environ.get(ENV_HEARD_CONVERSATIONS_PATH)
     return Path(env) if env else _REPO_ROOT / "data" / "hi_memory" / "heard_conversations.json"
+
+
+def _awake_value(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("awake clock values must be numbers")
+    result = float(value)
+    if not math.isfinite(result) or result < 0:
+        raise ValueError("awake clock values must be finite and non-negative")
+    return result
 
 
 def _iso_utc(ts: float) -> str:
@@ -127,6 +144,7 @@ class HeardConversation:
     significance_why: Optional[str] = None
     parent_conversation_id: Optional[str] = None
     utterance_range: Optional[Tuple[int, int]] = None
+    awake_anchor: Optional[float] = None  # awake clock when recorded or last recalled
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -143,6 +161,7 @@ class HeardConversation:
             "significance_why": self.significance_why,
             "parent_conversation_id": self.parent_conversation_id,
             "utterance_range": list(self.utterance_range) if self.utterance_range is not None else None,
+            "awake_anchor": self.awake_anchor,
         }
 
     @classmethod
@@ -162,11 +181,29 @@ class HeardConversation:
             significance_why=data.get("significance_why"),
             parent_conversation_id=data.get("parent_conversation_id"),
             utterance_range=parsed_rng,
+            awake_anchor=(
+                _awake_value(data["awake_anchor"])
+                if data.get("awake_anchor") is not None
+                else None
+            ),
         )
 
 
 class HeardConversationStore:
-    """Persistent riding-mind store for HeardConversations with deterministic fade."""
+    """Persistent riding-mind store for HeardConversations with deterministic fade.
+
+    The store keeps one cumulative awake clock in the same file as the
+    conversations, saved atomically with them on every write, every
+    AWAKE_CLOCK_CHECKPOINT_S, and on clean shutdown. A new process resumes from
+    the last saved value and never adds time spent off. A crash loses at most
+    the awake time since the last checkpoint (normally one checkpoint
+    interval), so a memory fades slightly later, never earlier.
+
+    "Awake" means the running body process that owns the live memory. Only a
+    store opened with advance_awake_clock=True, which must hold an exclusive OS
+    lock on the sibling lock file, advances the clock and writes. By default
+    the store is a reader and reports the last saved awake clock.
+    """
 
     def __init__(
         self,
@@ -177,6 +214,7 @@ class HeardConversationStore:
         pause_s: Optional[float] = None,
         recall_resets_fade: Optional[bool] = None,
         monotonic_clock: Optional[Callable[[], float]] = None,
+        advance_awake_clock: bool = False,
     ) -> None:
         self.path = Path(path) if path is not None else default_heard_conversations_path()
         self._clock = clock
@@ -186,16 +224,112 @@ class HeardConversationStore:
         self._recall_resets_fade = recall_resets_fade
         self._lock = threading.Lock()
         self._conversations: List[HeardConversation] = []
-        # Wall time is persisted. Within this process, age advances only with
-        # the monotonic clock, so a backward wall-clock step cannot freeze fading.
-        self._age_anchors: Dict[str, Tuple[float, float]] = {}
-        self._negative_logged: set[str] = set()
+        # Cumulative seconds the body has been running, across sessions.
+        self._awake = 0.0
+        self._mono_last = float(self._monotonic())
+        self._closed = False
         self._timer_lock = threading.Lock()
         self._timer_stop: Optional[threading.Event] = None
         self._timer: Optional[threading.Thread] = None
-        self._load()
+        self._checkpoint_stop: Optional[threading.Event] = None
+        self._checkpoint_timer: Optional[threading.Thread] = None
+        self._migrated = False
+        self._owner_lock: Any = None
+        self.advance_awake_clock = False
+        self.lock_path = self.path.with_name(self.path.name + ".lock")
+        if advance_awake_clock:
+            self._acquire_owner_lock()
+        try:
+            self._load()
+            with self._lock:
+                if self.advance_awake_clock:
+                    if self._migrated:
+                        self._save_unlocked()
+                        self._migrated = False
+                    self._prune_unlocked(float(self._clock()))
+        except BaseException:
+            self._release_owner_lock()
+            raise
+
+    def _acquire_owner_lock(self) -> None:
+        """Take the exclusive, non-blocking OS lock, or remain a reader."""
+        fh = None
+        try:
+            self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(self.lock_path, "a+b")
+            try:
+                import fcntl
+            except ImportError:
+                fcntl = None  # type: ignore[assignment]
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            elif os.name == "nt":
+                # Windows CI and hosts: equivalent non-blocking OS lock.
+                import msvcrt  # type: ignore[import-not-found]
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                raise OSError("no supported OS file lock")
+        except OSError as exc:
+            if fh is not None:
+                fh.close()
+            _LOG.warning(
+                "Refused awake-clock ownership of %s (%s); opening read-only, "
+                "this store will not advance or write the clock",
+                self.path, exc,
+            )
+            return
+        self._owner_lock = fh
+        self.advance_awake_clock = True
+
+    def _release_owner_lock(self) -> None:
+        fh = self._owner_lock
+        self._owner_lock = None
+        self.advance_awake_clock = False
+        if fh is not None:
+            try:
+                if os.name == "nt":
+                    import msvcrt  # type: ignore[import-not-found]
+
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                _LOG.exception("Could not unlock heard-conversation store %s", self.path)
+            finally:
+                # Keep the lock file itself so all processes lock the same inode.
+                fh.close()
+
+    def _require_owner_unlocked(self) -> None:
+        if not self.advance_awake_clock or self._closed:
+            raise RuntimeError(
+                f"this store does not own heard-conversation memory {self.path}; "
+                "it is read-only"
+            )
+
+    def _refresh_reader_unlocked(self) -> None:
+        if not self.advance_awake_clock:
+            self._conversations = []
+            self._awake = 0.0
+            self._load()
+
+    def _awake_now_unlocked(self) -> float:
+        if self.advance_awake_clock and not self._closed:
+            mono = float(self._monotonic())
+            delta = mono - self._mono_last
+            self._mono_last = mono
+            if delta > 0:
+                self._awake += delta
+        return self._awake
+
+    def awake_seconds(self) -> float:
         with self._lock:
-            self._prune_unlocked(float(self._clock()))
+            self._refresh_reader_unlocked()
+            return self._awake_now_unlocked()
 
     def _effective_pause_s(self) -> float:
         return self._pause_s if self._pause_s is not None else AUDITORY_CONVERSATION_PAUSE_S
@@ -243,32 +377,40 @@ class HeardConversationStore:
             if not isinstance(raw, dict) or not isinstance(raw.get("conversations"), list):
                 raise ValueError("expected an object with a conversations list")
             conversations = [HeardConversation.from_dict(c) for c in raw["conversations"]]
+            awake = _awake_value(raw.get("awake_seconds", 0.0))
         except Exception as exc:
+            if not self.advance_awake_clock:
+                raise RuntimeError(
+                    f"corrupt heard-conversation store {self.path}; read-only store left it unchanged"
+                ) from exc
             self._move_corrupt_aside(exc)
             self._conversations = []
             return
         self._conversations = conversations
-        now = float(self._clock())
+        self._awake = awake
+        self._mono_last = float(self._monotonic())
         for conv in self._conversations:
-            age = now - conv.last_touched_at
-            if age < 0 and not conv.significant:
-                _LOG.warning(
-                    "Heard conversation %s has negative age %.3fs; treating it as 0",
-                    conv.id, age,
-                )
-                self._negative_logged.add(conv.id)
-                age = 0.0
-            self._age_anchors[conv.id] = (max(0.0, age), float(self._monotonic()))
+            if conv.awake_anchor is None:
+                # Migration: start a full awake week now. Never fade on migration.
+                conv.awake_anchor = awake
+                self._migrated = True
+        if "awake_seconds" not in raw:
+            self._migrated = True
 
     def _touch_unlocked(self, conv: HeardConversation, now: float) -> None:
         conv.last_touched_at = now
-        self._age_anchors[conv.id] = (0.0, float(self._monotonic()))
-        self._negative_logged.discard(conv.id)
+        conv.awake_anchor = self._awake_now_unlocked()
 
     def _save_unlocked(self) -> None:
+        if not self.advance_awake_clock:
+            raise RuntimeError(
+                f"this store does not own heard-conversation memory {self.path}; "
+                "it is read-only"
+            )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "version": 1,
+            "version": 2,
+            "awake_seconds": self._awake_now_unlocked(),
             "conversations": [c.to_dict() for c in self._conversations],
         }
         text = json.dumps(payload, indent=2, ensure_ascii=False)
@@ -289,45 +431,38 @@ class HeardConversationStore:
     def _prune_unlocked(self, now: float) -> int:
         before = len(self._conversations)
         kept: List[HeardConversation] = []
-        mono = float(self._monotonic())
+        awake = self._awake_now_unlocked()
         for conv in self._conversations:
             if conv.significant:
                 kept.append(conv)
                 continue
-            wall_age = now - conv.last_touched_at
-            if wall_age < 0:
-                if conv.id not in self._negative_logged:
-                    _LOG.warning(
-                        "Heard conversation %s has negative age %.3fs; using monotonic elapsed time",
-                        conv.id, wall_age,
-                    )
-                    self._negative_logged.add(conv.id)
-            else:
-                self._negative_logged.discard(conv.id)
-            anchor = self._age_anchors.get(conv.id)
-            if anchor is None:
-                anchor = (max(0.0, wall_age), mono)
-                self._age_anchors[conv.id] = anchor
-            # A forward wall-clock correction can expire an item on this prune.
-            # Keep the greatest age seen so a later backward step cannot undo it.
-            age = max(anchor[0] + max(0.0, mono - anchor[1]), wall_age)
-            self._age_anchors[conv.id] = (age, mono)
-            if age >= self._fade_s:
+            if conv.awake_anchor is None:
+                conv.awake_anchor = awake
+                kept.append(conv)
+                continue
+            if (awake - conv.awake_anchor) >= self._fade_s:
                 # Actually remove: text gone, no shadow copy.
                 continue
             kept.append(conv)
         removed = before - len(kept)
         if removed:
             self._conversations = kept
-            ids = {c.id for c in kept}
-            self._age_anchors = {k: v for k, v in self._age_anchors.items() if k in ids}
-            self._negative_logged.intersection_update(ids)
             self._save_unlocked()
         return removed
+
+    def checkpoint(self) -> None:
+        """Atomically save the awake clock together with the conversations."""
+        with self._lock:
+            if self.advance_awake_clock and not self._closed and (
+                self.path.exists() or self._conversations
+            ):
+                self._save_unlocked()
 
     def prune_faded(self) -> int:
         """Remove any non-significant conversation whose fade timer has elapsed."""
         with self._lock:
+            if not self.advance_awake_clock or self._closed:
+                return 0
             return self._prune_unlocked(float(self._clock()))
 
     def start_pruning(
@@ -337,9 +472,12 @@ class HeardConversationStore:
         keep_until_exit: bool = False,
     ) -> None:
         """Prune now and start one periodic timer, independent of memory reads."""
+        if not self.advance_awake_clock or self._closed:
+            return
         if keep_until_exit:
             self._keep_pruning_until_exit = True
         self.prune_faded()
+        self.start_checkpointing()
         with self._timer_lock:
             if self._timer is not None and self._timer.is_alive():
                 return
@@ -361,15 +499,69 @@ class HeardConversationStore:
             )
             self._timer.start()
 
+    def start_checkpointing(
+        self,
+        *,
+        timer_wait: Optional[Callable[[threading.Event, float], bool]] = None,
+    ) -> None:
+        """Periodically save the awake clock while the body is running."""
+        with self._timer_lock:
+            if self._closed or not self.advance_awake_clock:
+                return
+            if self._checkpoint_timer is not None and self._checkpoint_timer.is_alive():
+                return
+            stop = threading.Event()
+            self._checkpoint_stop = stop
+            wait = timer_wait or (lambda event, interval: event.wait(interval))
+
+            def run() -> None:
+                while not wait(stop, AWAKE_CLOCK_CHECKPOINT_S):
+                    if stop.is_set():
+                        return
+                    try:
+                        self.checkpoint()
+                    except Exception:
+                        _LOG.exception("Periodic awake-clock checkpoint failed")
+
+            self._checkpoint_timer = threading.Thread(
+                target=run, name="heard-conversations-checkpoint", daemon=True
+            )
+            self._checkpoint_timer.start()
+
     def stop_pruning(self) -> None:
         with self._timer_lock:
-            stop, timer = self._timer_stop, self._timer
+            timers = [
+                (self._timer_stop, self._timer),
+                (self._checkpoint_stop, self._checkpoint_timer),
+            ]
             self._timer_stop = None
             self._timer = None
-            if stop is not None:
-                stop.set()
-        if timer is not None and timer is not threading.current_thread():
-            timer.join(timeout=5.0)
+            self._checkpoint_stop = None
+            self._checkpoint_timer = None
+            for stop, _timer in timers:
+                if stop is not None:
+                    stop.set()
+        for _stop, timer in timers:
+            if timer is not None and timer is not threading.current_thread():
+                timer.join(timeout=5.0)
+
+    def close(self) -> None:
+        """Clean shutdown: save the awake clock, stop counting, release ownership."""
+        if not self.advance_awake_clock:
+            with self._lock:
+                self._closed = True
+            return
+        self.stop_pruning()
+        with self._lock:
+            if self._closed:
+                return
+            try:
+                self._awake_now_unlocked()
+                self._closed = True
+                if self.path.exists() or self._conversations:
+                    self._save_unlocked()
+            finally:
+                self._release_owner_lock()
 
     def _open_conversation_unlocked(self) -> Optional[HeardConversation]:
         for conv in reversed(self._conversations):
@@ -383,6 +575,7 @@ class HeardConversationStore:
     def close_on_gap(self) -> bool:
         """End any open conversation on a gap (READ_ERROR, EARS_ABSENT, TEE_OVERRUN, ...)."""
         with self._lock:
+            self._require_owner_unlocked()
             open_conv = self._open_conversation_unlocked()
             if open_conv is None:
                 return False
@@ -410,6 +603,7 @@ class HeardConversationStore:
         now = float(self._clock())
         pause_limit = self._effective_pause_s()
         with self._lock:
+            self._require_owner_unlocked()
             self._prune_unlocked(now)
             open_conv = self._open_conversation_unlocked()
             append_to_open = False
@@ -507,7 +701,10 @@ class HeardConversationStore:
         sought = bool(q or cid)
         resets = self._effective_recall_resets()
         with self._lock:
-            self._prune_unlocked(now)
+            if not self.advance_awake_clock or self._closed:
+                self._refresh_reader_unlocked()
+            else:
+                self._prune_unlocked(now)
             matched: List[HeardConversation] = []
             for conv in self._conversations:
                 if cid:
@@ -523,6 +720,19 @@ class HeardConversationStore:
                 if in_why or in_text or in_speaker:
                     matched.append(conv)
             if resets and sought and matched:
+                if not self.advance_awake_clock or self._closed:
+                    return {
+                        "ok": True,
+                        "count": len(matched),
+                        "fade_seconds": self._fade_s,
+                        "recall_resets_fade": False,
+                        "warning": (
+                            "this store does not own heard-conversation memory; "
+                            "this read-only recall did not reset the fade timer. "
+                            "Recall through the running body to reset it."
+                        ),
+                        "conversations": [c.to_dict() for c in matched],
+                    }
                 for conv in matched:
                     self._touch_unlocked(conv, now)
                 self._save_unlocked()
@@ -551,6 +761,11 @@ class HeardConversationStore:
         cid = (conversation_id or "").strip()
         why_clean = str(why).strip() if why else None
         with self._lock:
+            if not self.advance_awake_clock or self._closed:
+                return {
+                    "ok": False,
+                    "error": "this store does not own heard-conversation memory; it is read-only",
+                }
             self._prune_unlocked(now)
             target = next((c for c in self._conversations if c.id == cid), None)
             if target is None:
@@ -592,6 +807,7 @@ class HeardConversationStore:
                 significance_why=why_clean,
                 parent_conversation_id=target.id,
                 utterance_range=(start, end),
+                awake_anchor=self._awake_now_unlocked(),
             )
             self._conversations.append(span_conv)
             self._save_unlocked()
@@ -600,9 +816,28 @@ class HeardConversationStore:
 
 _DEFAULT_STORE: Optional[HeardConversationStore] = None
 _STORE_LOCK = threading.Lock()
+_EXIT_REGISTERED = False
+
+
+def close_default_heard_conversation_store() -> None:
+    """Clean-shutdown checkpoint for the default store, if one exists."""
+    global _DEFAULT_STORE
+    with _STORE_LOCK:
+        store = _DEFAULT_STORE
+        _DEFAULT_STORE = None
+    if store is not None:
+        store.close()
+
+
+def _close_default_at_exit() -> None:
+    try:
+        close_default_heard_conversation_store()
+    except Exception:
+        _LOG.exception("Could not save the awake clock at exit")
 
 
 def default_heard_conversation_store() -> HeardConversationStore:
+    """Return the shared store. If none exists, open a reader that adds no awake time."""
     global _DEFAULT_STORE
     with _STORE_LOCK:
         if _DEFAULT_STORE is None:
@@ -610,13 +845,41 @@ def default_heard_conversation_store() -> HeardConversationStore:
         return _DEFAULT_STORE
 
 
+def open_owned_heard_conversation_store() -> HeardConversationStore:
+    """Called by the running live body to own, advance, and checkpoint the clock."""
+    global _DEFAULT_STORE, _EXIT_REGISTERED
+    with _STORE_LOCK:
+        current = _DEFAULT_STORE
+        if current is not None and (
+            current.advance_awake_clock
+            or getattr(current, "_injected", False)
+            or getattr(current, "_owner_refused", False)
+        ):
+            return current
+        path = current.path if current is not None else None
+        owner = HeardConversationStore(path, advance_awake_clock=True)
+        if not owner.advance_awake_clock:
+            owner._owner_refused = True  # type: ignore[attr-defined]
+        _DEFAULT_STORE = owner
+        owner._checkpoint_until_exit = True  # type: ignore[attr-defined]
+        owner.start_checkpointing()
+        if not _EXIT_REGISTERED:
+            atexit.register(_close_default_at_exit)
+            _EXIT_REGISTERED = True
+        return owner
+
+
 def set_default_heard_conversation_store(store: Optional[HeardConversationStore]) -> None:
     global _DEFAULT_STORE
     with _STORE_LOCK:
         previous = _DEFAULT_STORE
         _DEFAULT_STORE = store
+        if store is not None:
+            store._injected = True  # type: ignore[attr-defined]
     if previous is not None and previous is not store:
-        previous.stop_pruning()
+        # The replaced store ends its session and releases the single-writer lock.
+        previous.close()
+
 
 
 def reset_default_heard_conversation_store() -> None:
@@ -630,7 +893,7 @@ class StreamBMemory:
         self._lock = threading.Lock()
 
     def _store(self) -> HeardConversationStore:
-        store = default_heard_conversation_store()
+        store = open_owned_heard_conversation_store()
         with self._lock:
             first = store not in self._stores
             if first:
@@ -647,8 +910,16 @@ class StreamBMemory:
             stores = self._stores
             self._stores = []
         for store in stores:
+            # Save progress. The body may still be running after the ears stop,
+            # so only the body's shutdown freezes the awake clock.
             if not getattr(store, "_keep_pruning_until_exit", False):
                 store.stop_pruning()
+            if getattr(store, "_checkpoint_until_exit", False):
+                store.start_checkpointing()
+            try:
+                store.checkpoint()
+            except Exception:
+                _LOG.exception("Could not save the awake clock when Stream B stopped")
 
     def __call__(self, result: Any) -> List[Dict[str, Any]]:
         item = result.to_dict()
