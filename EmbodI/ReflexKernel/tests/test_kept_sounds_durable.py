@@ -226,6 +226,7 @@ def test_unpaired_surrogate_note_is_refused_without_files(ears, tmp_path):
 
 def test_files_are_synced_before_publish_and_directory_after(ears, tmp_path, monkeypatch):
     events = []
+    links = []
     real_fsync = os.fsync
     real_link = os.link
     flushed = set()
@@ -263,6 +264,7 @@ def test_files_are_synced_before_publish_and_directory_after(ears, tmp_path, mon
         assert ("sync-file", src, src.read_bytes()) in events
         assert not dst.exists()
         events.append(("link", dst.name))
+        links.append((src, dst, len(events) - 1))
         return real_link(src, dst, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", tracking_open)
@@ -275,7 +277,13 @@ def test_files_are_synced_before_publish_and_directory_after(ears, tmp_path, mon
     wav = Path(res["kept"]["clip"]["path"])
     final_names = [wav.name, wav.name + ".sha256", wav.with_suffix(".json").name]
     assert [e[1] for e in events if e[0] == "link"] == final_names
-    assert events[-1] == ("sync-dir", sorted(final_names))
+    if os.name == "nt":
+        for src, dst, link_index in links:
+            assert ("sync-file", src, dst.read_bytes()) in events[:link_index]
+        assert [e for e in events if e[0] == "sync-dir"] == []
+        assert events[-1] == ("link", final_names[-1])
+    else:
+        assert events[-1] == ("sync-dir", sorted(final_names))
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(final_names)
 
 
@@ -291,6 +299,7 @@ def test_file_sync_failure_publishes_nothing_and_cleans_up(ears, tmp_path, monke
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="No directory fsync on nt (Windows)")
 @pytest.mark.parametrize("code", sorted({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}))
 def test_unsupported_directory_sync_does_not_fail_keep(ears, tmp_path, monkeypatch, code):
     real_fsync = os.fsync
@@ -311,3 +320,36 @@ def test_unsupported_directory_sync_does_not_fail_keep(ears, tmp_path, monkeypat
     for fd in directory_fds:
         with pytest.raises(OSError):
             os.fstat(fd)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Checks the Windows path, which skips directory fsync")
+def test_windows_keep_succeeds_without_attempting_directory_sync(ears, tmp_path, monkeypatch):
+    real_fsync = os.fsync
+    real_open = os.open
+    file_syncs = []
+    directory_attempts = []
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            directory_attempts.append(("fsync", fd))
+        else:
+            file_syncs.append(fd)
+        return real_fsync(fd)
+
+    def open_path(path, flags, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == tmp_path:
+            directory_attempts.append(("open", path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "open", open_path)
+    res = ks.keep_sound(keep_dir=tmp_path)
+    monkeypatch.undo()
+
+    assert res["ok"] is True
+    assert directory_attempts == []
+    assert len(file_syncs) == 3
+    wav = Path(res["kept"]["clip"]["path"])
+    final_names = [wav.name, wav.name + ".sha256", wav.with_suffix(".json").name]
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(final_names)
+    assert all(p.stat().st_size > 0 for p in tmp_path.iterdir())
