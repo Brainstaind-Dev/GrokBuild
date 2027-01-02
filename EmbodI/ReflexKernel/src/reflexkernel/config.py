@@ -82,7 +82,7 @@ class LiveAuditoryConfig(BaseModel):
     mind_policy: str = "pass_through"
     # Opt-in Stream B speech reader (on-Pi PhraseDecoder). Default off.
     stream_b_enabled: bool = False
-    # Local directory holding Moonshine Base ONNX files (optional; never downloaded).
+    # Local directory holding Moonshine Base ORT files and tokenizer.bin (optional; never downloaded).
     moonshine_model_dir: Optional[str] = None
 
 

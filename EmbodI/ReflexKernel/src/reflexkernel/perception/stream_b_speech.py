@@ -3,7 +3,7 @@
 Implements H-q, H-r, and H-s (Crosstalk papers/2026-12-23-madwizard-stage1-stream-b-runner.md):
   - H-q: pluggable PhraseDecoder boundary outside auditory_bank_core.py.
     Default live engine is MoonshineBaseDecoder (moonshine-voice, on-Pi CPU,
-    local ONNX model files only — audio never leaves the device).
+    local ONNX Runtime (.ort) model files only — audio never leaves the device).
     Tests use ScriptedPhraseDecoder with no model download.
   - H-r: bounded utterance chunking without baking room-rest numbers.
     Any gap record (READ_ERROR, EARS_ABSENT, TEE_OVERRUN, EAR_OPENED, or
@@ -77,9 +77,10 @@ STREAM_B_RESULTS_MAX: int = STREAM_B_WORKER_QUEUE_MAX
 _LOG = logging.getLogger(__name__)
 
 ENV_MOONSHINE_MODEL_DIR = "EMBODI_MOONSHINE_MODEL_DIR"
+# moonshine-voice 0.1.6, ModelArch.BASE (non-streaming).
 MOONSHINE_BASE_REQUIRED_FILES = (
-    "encoder_model.onnx",
-    "decoder_model_merged.onnx",
+    "encoder_model.ort",
+    "decoder_model_merged.ort",
     "tokenizer.bin",
 )
 
@@ -139,7 +140,7 @@ class ScriptedPhraseDecoder:
 
 
 def moonshine_model_ready(model_dir: Optional[str | Path]) -> bool:
-    """True only when moonshine-voice is importable and local ONNX files exist."""
+    """True only when moonshine-voice is importable and every required local model file exists."""
     if not model_dir:
         return False
     p = Path(model_dir)
@@ -158,8 +159,10 @@ class MoonshineBaseDecoder:
     """On-Pi Moonshine Base decoder via optional moonshine-voice (C++ ONNX Runtime).
 
     Audio never leaves the device and this decoder never downloads files.
-    Requires a local directory containing Moonshine Base ONNX files
-    (encoder_model.onnx, decoder_model_merged.onnx, tokenizer.bin).
+    Requires a local directory containing Moonshine Base ONNX Runtime files
+    (encoder_model.ort, decoder_model_merged.ort, tokenizer.bin).
+    The English Base files for moonshine-voice 0.1.6 are published at
+    https://huggingface.co/moonshine-ai/moonshine-voice-assets/tree/0bf2f2e5aff22e6fbba4300b00a4e00bbc4f8aae/model/base-en/quantized/base-en
     """
 
     name = "moonshine_base"
