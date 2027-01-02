@@ -211,10 +211,14 @@ def test_moonshine_decoder_missing_model_reports_fault_not_no_words(tmp_path):
 
 
 @pytest.mark.skipif(
-    not moonshine_model_ready(os.environ.get(ENV_MOONSHINE_MODEL_DIR)),
-    reason="Optional Moonshine Base local ONNX model or moonshine-voice not installed",
+    not os.environ.get(ENV_MOONSHINE_MODEL_DIR),
+    reason="Optional Moonshine Base local ORT model is not configured",
 )
 def test_optional_moonshine_base_local_integration():
+    assert moonshine_model_ready(os.environ.get(ENV_MOONSHINE_MODEL_DIR)), (
+        "Configured Moonshine Base model is not ready: requires moonshine-voice and "
+        "encoder_model.ort, decoder_model_merged.ort, tokenizer.bin"
+    )
     dec = MoonshineBaseDecoder()
     try:
         # 1 second of quiet 16 kHz PCM should decode cleanly without raising.
